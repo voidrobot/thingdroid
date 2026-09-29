@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "llamaindex-docs": {
+      "serverUrl": "https://developers.llamaindex.ai/mcp"
+    }
+  }
+}
