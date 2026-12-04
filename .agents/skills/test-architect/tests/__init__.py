@@ -1,1 +1,0 @@
-"""test-architect tests package."""
