@@ -120,11 +120,15 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
         backward_prob=0.15,
         crab_pos_prob=0.15,
         crab_neg_prob=0.15,
-        turn_prob=0.18,
+        turn_pos_prob=0.09,
+        turn_neg_prob=0.09,
+        turn_prob=0.0,
         forward_speed_range=(0.05, 0.25),
         backward_speed_range=(0.04, 0.15),
         crab_pos_speed_range=(0.04, 0.15),
         crab_neg_speed_range=(0.04, 0.15),
+        turn_pos_speed_range=(0.35, 0.80),
+        turn_neg_speed_range=(0.20, 0.50),
         turn_speed_range=(0.40, 1.00),
         ranges=td_mdp.AxisAlignedVelocityCommandCfg.Ranges(
             lin_vel_x=(-0.15, 0.15),
@@ -153,6 +157,19 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     cfg.observations["actor"].terms["joint_vel"].delay_max_lag = 1
     cfg.observations["actor"].terms["joint_vel"].delay_update_period = 0
 
+    # Phase-conditioned 5-finger wave gait clock observation (+2 dims -> 71 actor / 104 critic)
+    gait_freq = 1.2
+    gait_duty = 0.78
+    gait_offsets = (0.0, 0.2, 0.4, 0.6, 0.8)  # 4-finger stance + 1-finger swing wave gait
+    cfg.observations["actor"].terms["gait_phase"] = ObservationTermCfg(
+        func=td_mdp.gait_phase_obs,
+        params={"command_name": "twist", "frequency": gait_freq},
+    )
+    cfg.observations["critic"].terms["gait_phase"] = ObservationTermCfg(
+        func=td_mdp.gait_phase_obs,
+        params={"command_name": "twist", "frequency": gait_freq},
+    )
+
     # Critic privileged sensor terms wrapped with NaN sanitizer
     cfg.observations["critic"].terms["foot_contact_forces"] = ObservationTermCfg(
         func=td_mdp.foot_contact_forces_safe,
@@ -167,11 +184,11 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
         params={"sensor_name": "feet_ground_contact"},
     )
 
-    # --- Rewards (anti-statue multi-finger recipe: dense progress + stillness penalty) ---
+    # --- Rewards (anti-statue 5-finger participation & yaw-precision recipe) ---
     cfg.rewards["track_linear_velocity"].weight = 3.0
     cfg.rewards["track_linear_velocity"].params["std"] = 0.12
-    cfg.rewards["track_angular_velocity"].weight = 1.0
-    cfg.rewards["track_angular_velocity"].params["std"] = 0.35
+    cfg.rewards["track_angular_velocity"].weight = 2.0
+    cfg.rewards["track_angular_velocity"].params["std"] = 0.25
 
     cfg.rewards["vel_progress"] = RewardTermCfg(
         func=td_mdp.vel_progress,
@@ -180,16 +197,21 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     )
     cfg.rewards["ang_progress"] = RewardTermCfg(
         func=td_mdp.ang_progress,
-        weight=3.0,
+        weight=6.0,
         params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
     )
     cfg.rewards["stillness"] = RewardTermCfg(
         func=td_mdp.stillness_penalty,
         weight=-3.0,
-        params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
+        params={
+            "command_name": "twist",
+            "ang_vel_thresh": 0.15,
+            "asset_cfg": SceneEntityCfg("robot"),
+        },
     )
 
-    cfg.rewards["upright"].weight = 0.4
+    # Allow natural roll/pitch weight-shifting for asymmetric 5-finger gait (fell_over=60 deg guards flip)
+    cfg.rewards["upright"].weight = 0.0
     cfg.rewards["upright"].params["asset_cfg"] = SceneEntityCfg("robot", body_names=("root_body",))
     cfg.rewards["upright"].params["std"] = math.sqrt(0.15)
 
@@ -202,14 +224,14 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     cfg.rewards["pose"].params["walking_threshold"] = 0.02
     cfg.rewards["pose"].params["asset_cfg"] = SceneEntityCfg("robot", joint_names=(r"^joint.*",))
 
-    cfg.rewards["body_ang_vel"].weight = -0.05
+    cfg.rewards["body_ang_vel"].weight = 0.0
     cfg.rewards["body_ang_vel"].params["asset_cfg"] = SceneEntityCfg("robot", body_names=("root_body",))
     cfg.rewards["angular_momentum"].weight = 0.0
 
-    # Strong 5-finger normalized air_time reward (microduck_rl uses 3.0) to break stand-still local optimum
+    # Phase-conditioned overlapping 3-2 tripod gait rewards (replaces unphased air_time/clearance)
     cfg.rewards["air_time"] = RewardTermCfg(
         func=td_mdp.feet_air_time_mean,
-        weight=2.5,
+        weight=0.0,
         params={
             "sensor_name": "feet_ground_contact",
             "threshold_min": 0.06,
@@ -218,18 +240,81 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
             "command_threshold": 0.02,
         },
     )
+    cfg.rewards["gait_contact_match"] = RewardTermCfg(
+        func=td_mdp.gait_contact_match,
+        weight=1.5,
+        params={
+            "sensor_name": "feet_ground_contact",
+            "command_name": "twist",
+            "frequency": gait_freq,
+            "duty_factor": gait_duty,
+            "phase_offsets": gait_offsets,
+        },
+    )
+    cfg.rewards["gait_swing_height"] = RewardTermCfg(
+        func=td_mdp.gait_swing_height,
+        weight=2.5,
+        params={
+            "command_name": "twist",
+            "frequency": gait_freq,
+            "duty_factor": gait_duty,
+            "phase_offsets": gait_offsets,
+            "target_height": 0.026,
+            "tip_radius": 0.011,
+            "std": 0.010,
+            "asset_cfg": SceneEntityCfg("robot", site_names=FINGER_TIP_SITES),
+        },
+    )
+    cfg.rewards["ref_gait_tracking"] = RewardTermCfg(
+        func=td_mdp.ref_gait_tracking,
+        weight=3.0,
+        params={
+            "command_name": "twist",
+            "frequency": gait_freq,
+            "stride_y": 0.024,
+            "lift_height": 0.025,
+            "std": 0.28,
+            "asset_cfg": SceneEntityCfg("robot", joint_names=(r"^joint[1-4].*",)),
+        },
+    )
+    cfg.rewards["ref_thumb_tracking"] = RewardTermCfg(
+        func=td_mdp.ref_gait_tracking,
+        weight=6.0,
+        params={
+            "command_name": "twist",
+            "frequency": gait_freq,
+            "stride_y": 0.024,
+            "lift_height": 0.025,
+            "std": 0.22,
+            "asset_cfg": SceneEntityCfg("robot", joint_names=(r"^joint0.*",)),
+        },
+    )
+    cfg.rewards["thumb_swing_height"] = RewardTermCfg(
+        func=td_mdp.gait_swing_height,
+        weight=3.0,
+        params={
+            "command_name": "twist",
+            "frequency": gait_freq,
+            "duty_factor": gait_duty,
+            "phase_offsets": (0.0,),
+            "target_height": 0.030,
+            "tip_radius": 0.011,
+            "std": 0.010,
+            "asset_cfg": SceneEntityCfg("robot", site_names=("thumb_tip",)),
+        },
+    )
 
-    # Adjust clearance/swing targets for small hand scale (20 mm lift, matching microduck_rl)
-    cfg.rewards["foot_clearance"].weight = -0.5
+    # Disable unphased clearance/swing terms (superseded by gait_swing_height)
+    cfg.rewards["foot_clearance"].weight = 0.0
     cfg.rewards["foot_clearance"].params["target_height"] = 0.020
     cfg.rewards["foot_clearance"].params["command_threshold"] = 0.02
     cfg.rewards["foot_clearance"].params["asset_cfg"] = SceneEntityCfg("robot", site_names=FINGER_TIP_SITES)
 
-    cfg.rewards["foot_swing_height"].weight = -0.15
+    cfg.rewards["foot_swing_height"].weight = 0.0
     cfg.rewards["foot_swing_height"].params["target_height"] = 0.020
     cfg.rewards["foot_swing_height"].params["command_threshold"] = 0.02
 
-    cfg.rewards["foot_slip"].weight = -0.10
+    cfg.rewards["foot_slip"].weight = -1.0
     cfg.rewards["foot_slip"].params["command_threshold"] = 0.02
     cfg.rewards["foot_slip"].params["asset_cfg"] = SceneEntityCfg("robot", site_names=FINGER_TIP_SITES)
 
@@ -243,12 +328,45 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     cfg.rewards["base_height"] = RewardTermCfg(
         func=td_mdp.base_height_l2,
         weight=-15.0,
-        params={"target_height": 0.135, "asset_cfg": SceneEntityCfg("robot")},
+        params={"target_height": 0.140, "asset_cfg": SceneEntityCfg("robot")},
     )
     cfg.rewards["palm_contact"] = RewardTermCfg(
         func=td_mdp.undesired_contacts,
-        weight=-3.0,
+        weight=-8.0,
         params={"sensor_name": "palm_ground_contact"},
+    )
+    cfg.rewards["non_tip_clearance"] = RewardTermCfg(
+        func=td_mdp.non_tip_clearance_penalty,
+        weight=-20.0,
+        params={
+            "min_z": 0.022,
+            "asset_cfg": SceneEntityCfg(
+                "robot", body_names=(r"^(thumb|index|middle|ring|pinky)_[123]$",)
+            ),
+        },
+    )
+    cfg.rewards["long_air_time"] = RewardTermCfg(
+        func=td_mdp.long_air_time_penalty,
+        weight=0.0,
+        params={
+            "sensor_name": "feet_ground_contact",
+            "max_air_time": 0.45,
+            "command_name": "twist",
+        },
+    )
+    cfg.rewards["long_contact_time"] = RewardTermCfg(
+        func=td_mdp.long_contact_time_penalty,
+        weight=0.0,
+        params={
+            "sensor_name": "feet_ground_contact",
+            "max_contact_time": 0.55,
+            "command_name": "twist",
+        },
+    )
+    cfg.rewards["yaw_drift"] = RewardTermCfg(
+        func=td_mdp.yaw_drift_penalty,
+        weight=-0.6,
+        params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
     )
     cfg.rewards["self_collision"] = RewardTermCfg(
         func=td_mdp.self_collision_penalty,
@@ -322,7 +440,7 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     cfg.terminations["fell_over"].params["limit_angle"] = math.radians(60.0)
     cfg.terminations["min_height"] = TerminationTermCfg(
         func=td_mdp.min_base_height,
-        params={"min_height": 0.075, "asset_cfg": SceneEntityCfg("robot")},
+        params={"min_height": 0.085, "asset_cfg": SceneEntityCfg("robot")},
     )
     cfg.terminations["nan_state"] = TerminationTermCfg(
         func=td_mdp.nan_state,

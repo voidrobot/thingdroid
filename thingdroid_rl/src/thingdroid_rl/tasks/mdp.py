@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -26,7 +27,9 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
     - Backward (-Y, wrist direction): `backward_prob`
     - Crab +X (+X, pinky lateral direction): `crab_pos_prob`
     - Crab -X (-X, thumb lateral direction): `crab_neg_prob`
-    - Turn-in-place (+/-Z yaw rotation): `turn_prob`
+    - Turn +Z (+Z CCW yaw rotation): `turn_pos_prob`
+    - Turn -Z (-Z CW yaw rotation): `turn_neg_prob`
+    - Turn +/-Z (50/50 random sign yaw rotation, legacy): `turn_prob`
     - Standing ([0, 0, 0]): remaining probability (`1 - sum`)
     """
 
@@ -49,7 +52,9 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
         p_bwd = p_fwd + self.cfg.backward_prob
         p_cpos = p_bwd + self.cfg.crab_pos_prob
         p_cneg = p_cpos + self.cfg.crab_neg_prob
-        p_turn = p_cneg + self.cfg.turn_prob
+        p_tpos = p_cneg + self.cfg.turn_pos_prob
+        p_tneg = p_tpos + self.cfg.turn_neg_prob
+        p_turn = p_tneg + self.cfg.turn_prob
 
         # 1. Pure forward (+Y, middle-finger direction)
         fwd_mask = u < p_fwd
@@ -79,8 +84,22 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
             lo, hi = self.cfg.crab_neg_speed_range
             self.vel_command_b[ids, 0] = -torch.empty(len(ids), device=dev).uniform_(lo, hi)
 
-        # 5. Pure turn-in-place (+/-Z yaw)
-        turn_mask = (u >= p_cneg) & (u < p_turn)
+        # 5. Pure turn +Z (+Z CCW yaw)
+        tpos_mask = (u >= p_cneg) & (u < p_tpos)
+        if tpos_mask.any():
+            ids = env_ids[tpos_mask]
+            lo, hi = self.cfg.turn_pos_speed_range
+            self.vel_command_b[ids, 2] = torch.empty(len(ids), device=dev).uniform_(lo, hi)
+
+        # 6. Pure turn -Z (-Z CW yaw)
+        tneg_mask = (u >= p_tpos) & (u < p_tneg)
+        if tneg_mask.any():
+            ids = env_ids[tneg_mask]
+            lo, hi = self.cfg.turn_neg_speed_range
+            self.vel_command_b[ids, 2] = -torch.empty(len(ids), device=dev).uniform_(lo, hi)
+
+        # 7. Pure turn-in-place (+/-Z random sign yaw, legacy)
+        turn_mask = (u >= p_tneg) & (u < p_turn)
         if turn_mask.any():
             ids = env_ids[turn_mask]
             lo, hi = self.cfg.turn_speed_range
@@ -92,7 +111,7 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
             )
             self.vel_command_b[ids, 2] = sign * mag
 
-        # 6. Standing ([0, 0, 0])
+        # 8. Standing ([0, 0, 0])
         stand_mask = u >= p_turn
         if stand_mask.any():
             self.is_standing_env[env_ids[stand_mask]] = True
@@ -108,11 +127,15 @@ class AxisAlignedVelocityCommandCfg(UniformVelocityCommandCfg):
     backward_prob: float = 0.15
     crab_pos_prob: float = 0.15
     crab_neg_prob: float = 0.15
-    turn_prob: float = 0.18
+    turn_pos_prob: float = 0.09
+    turn_neg_prob: float = 0.09
+    turn_prob: float = 0.0
     forward_speed_range: tuple[float, float] = (0.05, 0.25)
     backward_speed_range: tuple[float, float] = (0.04, 0.15)
     crab_pos_speed_range: tuple[float, float] = (0.04, 0.15)
     crab_neg_speed_range: tuple[float, float] = (0.04, 0.15)
+    turn_pos_speed_range: tuple[float, float] = (0.35, 0.80)
+    turn_neg_speed_range: tuple[float, float] = (0.20, 0.50)
     turn_speed_range: tuple[float, float] = (0.40, 1.00)
 
     def __post_init__(self) -> None:
@@ -122,6 +145,8 @@ class AxisAlignedVelocityCommandCfg(UniformVelocityCommandCfg):
             self.backward_prob,
             self.crab_pos_prob,
             self.crab_neg_prob,
+            self.turn_pos_prob,
+            self.turn_neg_prob,
             self.turn_prob,
         )
         if any(p < 0.0 for p in probs):
@@ -258,6 +283,201 @@ def dof_torques_l2(
     """Penalize squared actuator torques."""
     asset = env.scene[asset_cfg.name]
     return torch.sum(torch.square(asset.data.actuator_force), dim=1)
+
+
+def non_tip_clearance_penalty(
+    env: ManagerBasedRlEnv,
+    min_z: float = 0.022,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg(
+        "robot", body_names=(r"^(thumb|index|middle|ring|pinky)_[123]$",)
+    ),
+) -> torch.Tensor:
+    """Penalize non-tip finger links dropping below `min_z` (prevents knuckle-pivot exploits)."""
+    asset = env.scene[asset_cfg.name]
+    z = asset.data.body_link_pos_w[:, asset_cfg.body_ids, 2]
+    return torch.sum(torch.clamp(min_z - z, min=0.0), dim=1)
+
+
+def long_air_time_penalty(
+    env: ManagerBasedRlEnv,
+    sensor_name: str = "feet_ground_contact",
+    max_air_time: float = 0.45,
+    command_name: str = "twist",
+    lin_cmd_thresh: float = 0.02,
+    ang_cmd_thresh: float = 0.15,
+) -> torch.Tensor:
+    """Penalize any fingertip staying airborne longer than `max_air_time` during locomotion."""
+    sensor: ContactSensor = env.scene[sensor_name]
+    current_air_time = sensor.data.current_air_time
+    assert current_air_time is not None
+    cmd = env.command_manager.get_command(command_name)
+    active = (torch.norm(cmd[:, :2], dim=1) > lin_cmd_thresh) | (
+        torch.abs(cmd[:, 2]) > ang_cmd_thresh
+    )
+    excess = torch.sum(torch.clamp(current_air_time - max_air_time, min=0.0), dim=1)
+    return excess * active.float()
+
+
+def long_contact_time_penalty(
+    env: ManagerBasedRlEnv,
+    sensor_name: str = "feet_ground_contact",
+    max_contact_time: float = 0.70,
+    command_name: str = "twist",
+    lin_cmd_thresh: float = 0.02,
+    ang_cmd_thresh: float = 0.15,
+) -> torch.Tensor:
+    """Penalize any fingertip staying planted longer than `max_contact_time` during locomotion."""
+    sensor: ContactSensor = env.scene[sensor_name]
+    current_contact_time = sensor.data.current_contact_time
+    assert current_contact_time is not None
+    cmd = env.command_manager.get_command(command_name)
+    active = (torch.norm(cmd[:, :2], dim=1) > lin_cmd_thresh) | (
+        torch.abs(cmd[:, 2]) > ang_cmd_thresh
+    )
+    excess = torch.sum(torch.clamp(current_contact_time - max_contact_time, min=0.0), dim=1)
+    return excess * active.float()
+
+
+def yaw_drift_penalty(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    lin_cmd_thresh: float = 0.02,
+    ang_cmd_thresh: float = 0.05,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Penalize unwanted yaw angular velocity during pure linear translation commands."""
+    asset = env.scene[asset_cfg.name]
+    cmd = env.command_manager.get_command(command_name)
+    active = (torch.norm(cmd[:, :2], dim=1) > lin_cmd_thresh) & (
+        torch.abs(cmd[:, 2]) < ang_cmd_thresh
+    )
+    wz = asset.data.root_link_ang_vel_b[:, 2]
+    return torch.square(wz) * active.float()
+
+
+# ---------------------------------------------------------------------------
+# Phase-conditioned 5-finger gait clock (overlapping 3-2 alternating tripod)
+# ---------------------------------------------------------------------------
+
+
+def _gait_phase(env: ManagerBasedRlEnv, frequency: float = 1.6) -> torch.Tensor:
+    """Return deterministic gait clock phase in [0, 1) derived from episode_length_buf."""
+    return (env.episode_length_buf.float() * (env.step_dt * frequency)) % 1.0
+
+
+def _is_moving_cmd(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    lin_cmd_thresh: float = 0.02,
+    ang_cmd_thresh: float = 0.15,
+) -> torch.Tensor:
+    cmd = env.command_manager.get_command(command_name)
+    return (torch.norm(cmd[:, :2], dim=1) > lin_cmd_thresh) | (
+        torch.abs(cmd[:, 2]) > ang_cmd_thresh
+    )
+
+
+def gait_phase_obs(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    frequency: float = 1.6,
+) -> torch.Tensor:
+    """2D continuous gait clock observation `[sin(2*pi*phi), cos(2*pi*phi)]` (fixed [0, 1] when standing)."""
+    phi = _gait_phase(env, frequency=frequency)
+    active = _is_moving_cmd(env, command_name=command_name)
+    angle = 2.0 * math.pi * phi
+    sin_v = torch.where(active, torch.sin(angle), torch.zeros_like(angle))
+    cos_v = torch.where(active, torch.cos(angle), torch.ones_like(angle))
+    return torch.stack((sin_v, cos_v), dim=-1)
+
+
+def gait_contact_match(
+    env: ManagerBasedRlEnv,
+    sensor_name: str = "feet_ground_contact",
+    command_name: str = "twist",
+    frequency: float = 1.6,
+    duty_factor: float = 0.60,
+    phase_offsets: tuple[float, ...] = (0.0, 0.5, 0.0, 0.5, 0.0),
+) -> torch.Tensor:
+    """Reward matching the scheduled stance/swing contact state per finger (all-stance when standing)."""
+    sensor: ContactSensor = env.scene[sensor_name]
+    assert sensor.data.found is not None
+    in_contact = sensor.data.found > 0
+    phi = _gait_phase(env, frequency=frequency)
+    offsets = torch.tensor(phase_offsets, device=env.device, dtype=phi.dtype)
+    local_phi = (phi.unsqueeze(-1) + offsets.unsqueeze(0)) % 1.0
+    want_stance = local_phi < duty_factor
+    active = _is_moving_cmd(env, command_name=command_name)
+    match_move = (in_contact == want_stance).float().mean(dim=1)
+    match_stand = in_contact.float().mean(dim=1)
+    return torch.where(active, match_move, match_stand)
+
+
+def gait_swing_height(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    frequency: float = 1.6,
+    duty_factor: float = 0.60,
+    phase_offsets: tuple[float, ...] = (0.0, 0.5, 0.0, 0.5, 0.0),
+    target_height: float = 0.025,
+    tip_radius: float = 0.011,
+    std: float = 0.010,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Reward lifting each swing-phase fingertip along a sinusoidal clearance arc up to `target_height`."""
+    asset = env.scene[asset_cfg.name]
+    phi = _gait_phase(env, frequency=frequency)
+    offsets = torch.tensor(phase_offsets, device=env.device, dtype=phi.dtype)
+    local_phi = (phi.unsqueeze(-1) + offsets.unsqueeze(0)) % 1.0
+    is_swing = local_phi >= duty_factor
+    swing_prog = torch.clamp((local_phi - duty_factor) / max(1.0 - duty_factor, 1e-6), 0.0, 1.0)
+    h_target = target_height * torch.sin(math.pi * swing_prog)
+    h_actual = torch.clamp(asset.data.site_pos_w[:, asset_cfg.site_ids, 2] - tip_radius, min=0.0)
+    track = torch.exp(-torch.square((h_actual - h_target) / std))
+    active = _is_moving_cmd(env, command_name=command_name)
+    # Normalize by 5 fingers so reward scale stays bounded even during 5-finger overlap windows
+    return (track * is_swing.float()).mean(dim=1) * active.float()
+
+
+_REF_TRAJ_CACHE: dict[tuple[str, float, float], torch.Tensor] = {}
+
+
+def ref_gait_tracking(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    frequency: float = 1.2,
+    stride_y: float = 0.026,
+    lift_height: float = 0.026,
+    std: float = 0.28,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot", joint_names=(r"^joint.*",)),
+) -> torch.Tensor:
+    """DeepMimic-style joint reference tracking reward for the 5-finger wave gait."""
+    from thingdroid_rl.tasks.reference_gait import get_forward_reference_gait
+
+    asset = env.scene[asset_cfg.name]
+    cache_key = (str(env.device), stride_y, lift_height)
+    q_table = _REF_TRAJ_CACHE.get(cache_key)
+    if q_table is None:
+        q_np, _, _, _ = get_forward_reference_gait(stride_y=stride_y, lift_height=lift_height)
+        q_table = torch.as_tensor(q_np, device=env.device, dtype=torch.float32)
+        _REF_TRAJ_CACHE[cache_key] = q_table
+
+    num_phases = q_table.shape[0]
+    phi = _gait_phase(env, frequency=frequency)
+    fidx = phi * num_phases
+    i0 = torch.floor(fidx).long() % num_phases
+    i1 = (i0 + 1) % num_phases
+    alpha = (fidx - torch.floor(fidx)).unsqueeze(-1)
+    q_ref = (1.0 - alpha) * q_table[i0] + alpha * q_table[i1]
+    q_ref = q_ref[:, asset_cfg.joint_ids]
+
+    q_cur = asset.data.joint_pos[:, asset_cfg.joint_ids]
+    q_home = asset.data.default_joint_pos[:, asset_cfg.joint_ids]
+    cmd = env.command_manager.get_command(command_name)
+    fwd_active = (cmd[:, 1] > 0.02) & (torch.abs(cmd[:, 0]) < 0.02) & (torch.abs(cmd[:, 2]) < 0.05)
+    target = torch.where(fwd_active.unsqueeze(-1), q_ref, q_home)
+    mse = torch.mean(torch.square(q_cur - target), dim=1)
+    return torch.exp(-mse / (std * std))
 
 
 # ---------------------------------------------------------------------------

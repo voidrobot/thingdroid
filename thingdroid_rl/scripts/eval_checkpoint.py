@@ -27,6 +27,14 @@ COMMAND_SETS: dict[str, list[tuple[str, tuple[float, float, float]]]] = {
         ("Crab -X    (-0.10)", (-0.10, 0.0, 0.0)),
         ("Stand      (0,0,0)", (0.0, 0.0, 0.0)),
     ],
+    "turn_pos": [
+        ("Turn +Z    (+0.70)", (0.0, 0.0, 0.70)),
+        ("Stand      (0,0,0)", (0.0, 0.0, 0.0)),
+    ],
+    "turn_neg": [
+        ("Turn -Z    (-0.70)", (0.0, 0.0, -0.70)),
+        ("Stand      (0,0,0)", (0.0, 0.0, 0.0)),
+    ],
     "all": [
         ("Forward +Y (+0.15)", (0.0, 0.15, 0.0)),
         ("Backward -Y (-0.10)", (0.0, -0.10, 0.0)),
@@ -79,14 +87,23 @@ def main() -> None:
     robot = env.scene["robot"]
     feet_sensor = env.scene["feet_ground_contact"]
     palm_sensor = env.scene["palm_ground_contact"]
+    knuckle_ids = [
+        i
+        for i, n in enumerate(robot.body_names)
+        if n.endswith(("_1", "_2", "_3"))
+    ]
+    tip_site_ids = [
+        robot.site_names.index(n)
+        for n in ("thumb_tip", "index_tip", "middle_tip", "ring_tip", "pinky_tip")
+    ]
 
     print(f"\nCheckpoint: {args.checkpoint}")
     print(
         f"{'Command':<20} | {'vx':>7} {'vy':>7} {'wz':>7} | "
-        f"{'disp(m)':>7} {'yaw(rad)':>8} | {'z_min':>6} {'palm':>5} {'fall':>5} | "
-        f"{'contact_duty [T,I,M,R,P]'}"
+        f"{'disp(m)':>7} {'yaw(rad)':>8} | {'z_min':>6} {'knk_z':>6} {'palm':>5} {'fall':>5} | "
+        f"{'contact_duty [T,I,M,R,P]':<28} | {'peak_h_mm [T,I,M,R,P]'}"
     )
-    print("-" * 115)
+    print("-" * 155)
 
     for name, (cx, cy, cz) in COMMAND_SETS[args.target]:
         obs = vec_env.reset()
@@ -102,9 +119,11 @@ def main() -> None:
 
         vx_list, vy_list, wz_list = [], [], []
         z_min = torch.full((env.num_envs,), 999.0, device=device)
+        knk_z_min = torch.full((env.num_envs,), 999.0, device=device)
         palm_hits = torch.zeros(env.num_envs, dtype=torch.bool, device=device)
         falls = torch.zeros(env.num_envs, dtype=torch.bool, device=device)
         contact_sum = torch.zeros((env.num_envs, 5), device=device)
+        peak_h = torch.zeros((env.num_envs, 5), device=device)
 
         for t in range(args.steps):
             cmd_term.vel_command_b[:, 0] = cx
@@ -121,8 +140,13 @@ def main() -> None:
                 vx_list.append(vel_b[:, 0].mean().item())
                 vy_list.append(vel_b[:, 1].mean().item())
                 wz_list.append(ang_b[:, 2].mean().item())
+                tip_clear = torch.clamp(robot.data.site_pos_w[:, tip_site_ids, 2] - 0.011, min=0.0)
+                peak_h = torch.maximum(peak_h, tip_clear)
 
             z_min = torch.minimum(z_min, robot.data.root_link_pos_w[:, 2])
+            knk_z_min = torch.minimum(
+                knk_z_min, robot.data.body_link_pos_w[:, knuckle_ids, 2].min(dim=-1).values
+            )
             cur_yaw = _get_yaw(robot.data.root_link_quat_w)
             dyaw = torch.atan2(torch.sin(cur_yaw - prev_yaw), torch.cos(cur_yaw - prev_yaw))
             cum_yaw += dyaw * (~dones).float()
@@ -142,10 +166,12 @@ def main() -> None:
         wz_m = sum(wz_list) / len(wz_list)
         duty = (contact_sum / args.steps).mean(dim=0).tolist()
         duty_str = "[" + ", ".join(f"{d:.2f}" for d in duty) + "]"
+        peak_mm = (peak_h.mean(dim=0) * 1000.0).tolist()
+        peak_str = "[" + ", ".join(f"{p:4.1f}" for p in peak_mm) + "]"
         print(
             f"{name:<20} | {vx_m:+7.3f} {vy_m:+7.3f} {wz_m:+7.3f} | "
-            f"{disp:7.3f} {yaw_total:+8.3f} | {z_min.mean().item():6.3f} "
-            f"{palm_hits.float().mean().item():5.2f} {falls.float().mean().item():5.2f} | {duty_str}"
+            f"{disp:7.3f} {yaw_total:+8.3f} | {z_min.mean().item():6.3f} {knk_z_min.mean().item():6.3f} "
+            f"{palm_hits.float().mean().item():5.2f} {falls.float().mean().item():5.2f} | {duty_str:<28} | {peak_str}"
         )
 
     env.close()

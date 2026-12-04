@@ -36,37 +36,37 @@ def get_thingdroid_right_spec() -> mujoco.MjSpec:
     return mujoco.MjSpec.from_file(str(THINGDROID_RIGHT_XML))
 
 
-# Verified 5-finger arched HOME stance (root_body == real BNO055 IMU frame: +X=pinky, +Y=middle/forward, +Z=up).
-# CoM convex-hull margin = 27.93 mm, zero self-collisions, 5-tip exact floor contact, 5s static hold OK.
+# Verified fore-aft split 5-finger stance (root_body == real BNO055 IMU frame: +X=pinky, +Y=middle/forward, +Z=up).
+# Index & Pinky aft, Middle & Ring fore so lifting the Thumb preserves 4-finger static stability.
 HOME_FRAME = EntityCfg.InitialStateCfg(
-    pos=(0.0, 0.0, 0.14062),
-    rot=(0.990469, -0.137184, 0.012222, 0.001693),
+    pos=(0.0, 0.0, 0.145),
+    rot=(0.975765, -0.207405, 0.068232, 0.014503),
     joint_pos={
         # Thumb (joint00..03)
-        "joint00": 0.8518,
-        "joint01": 0.2603,
-        "joint02": 0.5649,
-        "joint03": 0.4634,
+        "joint00": 0.8154,
+        "joint01": -0.6963,
+        "joint02": 0.7109,
+        "joint03": 0.3741,
         # Index (joint10..13)
-        "joint10": 0.1456,
-        "joint11": 0.5977,
-        "joint12": 0.5407,
-        "joint13": 0.3274,
+        "joint10": -0.0110,
+        "joint11": 1.1606,
+        "joint12": 0.5263,
+        "joint13": 0.1900,
         # Middle (joint20..23)
-        "joint20": 0.0064,
-        "joint21": 0.4894,
-        "joint22": 0.5527,
-        "joint23": 0.3699,
+        "joint20": -0.1005,
+        "joint21": 0.2968,
+        "joint22": 0.8442,
+        "joint23": 0.7149,
         # Ring (joint30..33)
-        "joint30": -0.1496,
-        "joint31": 0.5299,
-        "joint32": 0.5510,
-        "joint33": 0.3572,
+        "joint30": -0.7827,
+        "joint31": 0.5155,
+        "joint32": 0.8638,
+        "joint33": 0.6400,
         # Pinky (joint40..43)
-        "joint40": -0.3476,
-        "joint41": 0.5700,
-        "joint42": 0.5461,
-        "joint43": 0.3405,
+        "joint40": -1.2890,
+        "joint41": 0.7239,
+        "joint42": 0.8525,
+        "joint43": 0.5575,
     },
     joint_vel={".*": 0.0},
 )
