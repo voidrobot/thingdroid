@@ -130,8 +130,10 @@ def optimize_home_stance(model: mujoco.MjModel) -> tuple[np.ndarray, np.ndarray,
         arch_err = 0.25 * float(np.sum((q - q_pref) ** 2))
         return z_err + margin_err + palm_err + spread_err + arch_err
 
-    x0 = np.concatenate([[math.pi / 2.0 + 0.35, 0.0], q_pref])
-    bounds = [(math.pi / 2.0 - 0.5, math.pi / 2.0 + 0.65), (-0.5, 0.5)] + list(
+    # In canonical base_link (+X=forward/middle, +Y=left/thumb, +Z=up/back-of-hand),
+    # roll ≈ 0 and a slight positive pitch tilts the palm naturally over the 5 fingertips.
+    x0 = np.concatenate([[0.0, 0.28], q_pref])
+    bounds = [(-0.35, 0.35), (-0.45, 0.65)] + list(
         zip(opt_lo.tolist(), opt_hi.tolist())
     )
     res = minimize(_loss, x0, method="L-BFGS-B", bounds=bounds, options={"maxiter": 600})

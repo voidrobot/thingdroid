@@ -1,0 +1,245 @@
+"""ThingDroid 5-finger locomotion MDP terms: commands, rewards, observations, events, terminations."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import torch
+from mjlab.managers.scene_entity_config import SceneEntityCfg
+from mjlab.sensor import ContactSensor
+from mjlab.tasks.velocity import mdp as velocity_mdp
+from mjlab.tasks.velocity.mdp.velocity_command import (
+    UniformVelocityCommand,
+    UniformVelocityCommandCfg,
+)
+
+if TYPE_CHECKING:
+    from mjlab.envs import ManagerBasedRlEnv
+
+
+class AxisAlignedVelocityCommand(UniformVelocityCommand):
+    """Axis-aligned velocity command sampler for 5-finger gait bootstrapping.
+
+    Samples mutually exclusive command slices per environment:
+    - Forward (+X, middle-finger direction): `forward_prob` (default 40%)
+    - Crab-walk (+/-Y, thumb/pinky lateral direction): `crab_prob` (default 30%)
+    - Turn-in-place (+/-Z yaw rotation): `turn_prob` (default 20%)
+    - Standing ([0, 0, 0]): remaining probability (default 10%)
+    """
+
+    cfg: AxisAlignedVelocityCommandCfg
+
+    def _resample_command(self, env_ids: torch.Tensor) -> None:
+        n = len(env_ids)
+        if n == 0:
+            return
+        dev = self.device
+        u = torch.rand(n, device=dev)
+
+        self.vel_command_b[env_ids] = 0.0
+        self.is_heading_env[env_ids] = False
+        self.is_world_env[env_ids] = False
+        self.is_forward_env[env_ids] = False
+        self.is_standing_env[env_ids] = False
+
+        p_fwd = self.cfg.forward_prob
+        p_crab = p_fwd + self.cfg.crab_prob
+        p_turn = p_crab + self.cfg.turn_prob
+
+        # 1. Pure forward (+X, middle-finger direction)
+        fwd_mask = u < p_fwd
+        if fwd_mask.any():
+            ids = env_ids[fwd_mask]
+            lo, hi = self.cfg.forward_speed_range
+            self.vel_command_b[ids, 0] = torch.empty(len(ids), device=dev).uniform_(lo, hi)
+
+        # 2. Pure crab-walk (+/-Y, thumb/pinky lateral direction)
+        crab_mask = (u >= p_fwd) & (u < p_crab)
+        if crab_mask.any():
+            ids = env_ids[crab_mask]
+            lo, hi = self.cfg.crab_speed_range
+            mag = torch.empty(len(ids), device=dev).uniform_(lo, hi)
+            sign = torch.where(
+                torch.rand(len(ids), device=dev) < 0.5,
+                torch.ones(len(ids), device=dev),
+                -torch.ones(len(ids), device=dev),
+            )
+            self.vel_command_b[ids, 1] = sign * mag
+
+        # 3. Pure turn-in-place (+/-Z yaw)
+        turn_mask = (u >= p_crab) & (u < p_turn)
+        if turn_mask.any():
+            ids = env_ids[turn_mask]
+            lo, hi = self.cfg.turn_speed_range
+            mag = torch.empty(len(ids), device=dev).uniform_(lo, hi)
+            sign = torch.where(
+                torch.rand(len(ids), device=dev) < 0.5,
+                torch.ones(len(ids), device=dev),
+                -torch.ones(len(ids), device=dev),
+            )
+            self.vel_command_b[ids, 2] = sign * mag
+
+        # 4. Standing ([0, 0, 0])
+        stand_mask = u >= p_turn
+        if stand_mask.any():
+            self.is_standing_env[env_ids[stand_mask]] = True
+
+        self.vel_command_w[env_ids] = self.vel_command_b[env_ids]
+
+
+@dataclass(kw_only=True)
+class AxisAlignedVelocityCommandCfg(UniformVelocityCommandCfg):
+    """Configuration for `AxisAlignedVelocityCommand`."""
+
+    forward_prob: float = 0.40
+    crab_prob: float = 0.30
+    turn_prob: float = 0.20
+    forward_speed_range: tuple[float, float] = (0.05, 0.25)
+    crab_speed_range: tuple[float, float] = (0.04, 0.15)
+    turn_speed_range: tuple[float, float] = (0.40, 1.00)
+
+    def build(self, env: ManagerBasedRlEnv) -> AxisAlignedVelocityCommand:
+        return AxisAlignedVelocityCommand(self, env)
+
+
+# ---------------------------------------------------------------------------
+# 5-finger rewards
+# ---------------------------------------------------------------------------
+
+
+def feet_air_time_mean(
+    env: ManagerBasedRlEnv,
+    sensor_name: str,
+    threshold_min: float = 0.05,
+    threshold_max: float = 0.25,
+    command_name: str | None = "twist",
+    command_threshold: float = 0.03,
+) -> torch.Tensor:
+    """Reward fingertip air time normalized by the number of fingers (5) to prevent wave-gait exploits."""
+    sensor: ContactSensor = env.scene[sensor_name]
+    current_air_time = sensor.data.current_air_time
+    assert current_air_time is not None
+    in_range = (current_air_time > threshold_min) & (current_air_time < threshold_max)
+    num_feet = float(current_air_time.shape[1])
+    reward = torch.sum(in_range.float(), dim=1) / num_feet
+
+    if command_name is not None:
+        command = env.command_manager.get_command(command_name)
+        if command is not None:
+            total_cmd = torch.norm(command[:, :2], dim=1) + torch.abs(command[:, 2])
+            reward = reward * (total_cmd > command_threshold).float()
+    return reward
+
+
+def base_height_l2(
+    env: ManagerBasedRlEnv,
+    target_height: float = 0.135,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Penalize squared deviation of `base_link` height from `target_height`."""
+    asset = env.scene[asset_cfg.name]
+    z = asset.data.root_link_pos_w[:, 2]
+    return torch.square(z - target_height)
+
+
+def undesired_contacts(
+    env: ManagerBasedRlEnv,
+    sensor_name: str,
+) -> torch.Tensor:
+    """Count active undesired contacts (e.g., palm or non-tip links touching terrain)."""
+    sensor: ContactSensor = env.scene[sensor_name]
+    assert sensor.data.found is not None
+    return torch.sum((sensor.data.found > 0).float(), dim=1)
+
+
+def self_collision_penalty(
+    env: ManagerBasedRlEnv,
+    sensor_name: str = "self_collision",
+) -> torch.Tensor:
+    """Penalize any robot-to-robot self-collision."""
+    sensor: ContactSensor = env.scene[sensor_name]
+    assert sensor.data.found is not None
+    return (torch.sum(sensor.data.found, dim=1) > 0).float()
+
+
+def dof_torques_l2(
+    env: ManagerBasedRlEnv,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Penalize squared actuator torques."""
+    asset = env.scene[asset_cfg.name]
+    return torch.sum(torch.square(asset.data.actuator_force), dim=1)
+
+
+# ---------------------------------------------------------------------------
+# Critic sensor NaN-safe wrappers
+# ---------------------------------------------------------------------------
+
+
+def _sanitize(tensor: torch.Tensor) -> torch.Tensor:
+    return torch.nan_to_num(tensor, nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def foot_contact_forces_safe(env: ManagerBasedRlEnv, sensor_name: str) -> torch.Tensor:
+    return _sanitize(velocity_mdp.foot_contact_forces(env, sensor_name=sensor_name))
+
+
+def foot_height_safe(env: ManagerBasedRlEnv, sensor_name: str) -> torch.Tensor:
+    return _sanitize(velocity_mdp.foot_height(env, sensor_name=sensor_name))
+
+
+def foot_air_time_safe(env: ManagerBasedRlEnv, sensor_name: str) -> torch.Tensor:
+    return _sanitize(velocity_mdp.foot_air_time(env, sensor_name=sensor_name))
+
+
+# ---------------------------------------------------------------------------
+# Terminations, events, and curricula
+# ---------------------------------------------------------------------------
+
+
+def nan_state(
+    env: ManagerBasedRlEnv,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Terminate any environment whose root or joint state becomes non-finite."""
+    asset = env.scene[asset_cfg.name]
+    bad_root_pos = ~torch.isfinite(asset.data.root_link_pose_w).all(dim=-1)
+    bad_root_vel = ~torch.isfinite(asset.data.root_link_vel_w).all(dim=-1)
+    bad_jpos = ~torch.isfinite(asset.data.joint_pos).all(dim=-1)
+    bad_jvel = ~torch.isfinite(asset.data.joint_vel).all(dim=-1)
+    return bad_root_pos | bad_root_vel | bad_jpos | bad_jvel
+
+
+def randomize_bam_friction(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor | None,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    scale_range: tuple[float, float] = (0.9, 1.1),
+) -> None:
+    """Sample per-env BAM friction multiplier on reset."""
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    if len(env_ids) == 0:
+        return
+    asset = env.scene[asset_cfg.name]
+    lo, hi = scale_range
+    scales = torch.empty((len(env_ids), 1), device=env.device).uniform_(lo, hi)
+    for act in asset.actuators:
+        if hasattr(act, "set_friction_scale"):
+            act.set_friction_scale(env_ids, scales)
+
+
+def reward_weight(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    reward_name: str,
+    weight_stages: list[dict[str, Any]],
+) -> torch.Tensor:
+    """Step-based reward weight curriculum."""
+    del env_ids
+    term_cfg = env.reward_manager.get_term_cfg(reward_name)
+    for stage in weight_stages:
+        if env.common_step_counter >= stage["step"]:
+            term_cfg.weight = float(stage["weight"])
+    return torch.tensor(term_cfg.weight, device=env.device)
