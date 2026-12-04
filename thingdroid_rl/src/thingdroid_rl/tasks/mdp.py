@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import os
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -14,9 +15,41 @@ from mjlab.tasks.velocity.mdp.velocity_command import (
     UniformVelocityCommand,
     UniformVelocityCommandCfg,
 )
+from mjlab.utils.lab_api.math import quat_apply, quat_from_angle_axis
 
 if TYPE_CHECKING:
     from mjlab.envs import ManagerBasedRlEnv
+
+# ---------------------------------------------------------------------------
+# Warm-start patch (ported from microduck_rl Patch 5):
+# When THINGDROID_WARM_START=1, loading a checkpoint preserves weights,
+# normalizer, and optimizer while resetting common_step_counter and iteration
+# to 0 so step-based curricula restart cleanly on new motors/tasks.
+# ---------------------------------------------------------------------------
+WARM_START_ENV = "THINGDROID_WARM_START"
+
+try:
+    from mjlab.rl.runner import MjlabOnPolicyRunner as _MjlabRunner
+
+    if not getattr(_MjlabRunner.load, "_thingdroid_warm_start_patched", False):
+        _orig_runner_load = _MjlabRunner.load
+
+        def _load_with_warm_start(self, path, *args, **kwargs):
+            infos = _orig_runner_load(self, path, *args, **kwargs)
+            if os.environ.get(WARM_START_ENV, "") not in ("", "0"):
+                restored = self.env.unwrapped.common_step_counter
+                self.env.unwrapped.common_step_counter = 0
+                self.current_learning_iteration = 0
+                print(
+                    f"[thingdroid_mdp] WARM START from {path}: common_step_counter "
+                    f"{restored} -> 0, iteration -> 0 (curricula restart; weights/normalizer/optimizer kept)"
+                )
+            return infos
+
+        _load_with_warm_start._thingdroid_warm_start_patched = True  # type: ignore[attr-defined]
+        _MjlabRunner.load = _load_with_warm_start
+except Exception:  # pragma: no cover
+    pass
 
 
 class AxisAlignedVelocityCommand(UniformVelocityCommand):
@@ -563,6 +596,69 @@ def diff_drive_command_curriculum(
     if "resampling_time_range" in st:
         cmd_term.cfg.resampling_time_range = tuple(st["resampling_time_range"])
     return torch.tensor(float(active_idx + 1), device=env.device)
+
+
+# ---------------------------------------------------------------------------
+# Microduck-ported Domain Randomization: IMU mounting misalignment & CoM ramp
+# ---------------------------------------------------------------------------
+
+
+def _imu_misalignment_quat(env: ManagerBasedRlEnv, max_angle_rad: float) -> torch.Tensor:
+    """Per-env constant IMU mounting-misalignment rotation (sampled once, cached on env)."""
+    q = getattr(env, "_imu_misalign_quat", None)
+    if q is None or q.shape[0] != env.num_envs:
+        n = env.num_envs
+        axis = torch.randn(n, 3, device=env.device)
+        axis = axis / (torch.norm(axis, dim=-1, keepdim=True) + 1e-8)
+        angle = torch.rand(n, device=env.device) * max_angle_rad
+        q = quat_from_angle_axis(angle, axis)
+        env._imu_misalign_quat = q  # type: ignore[attr-defined]
+    return q
+
+
+def projected_gravity_imu_misaligned(
+    env: ManagerBasedRlEnv,
+    max_angle_deg: float = 5.0,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Actor-only projected gravity rotated by a per-env constant IMU mounting error."""
+    asset = env.scene[asset_cfg.name]
+    q = _imu_misalignment_quat(env, math.radians(max_angle_deg))
+    return quat_apply(q, asset.data.projected_gravity_b)
+
+
+def base_ang_vel_imu_misaligned(
+    env: ManagerBasedRlEnv,
+    max_angle_deg: float = 5.0,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Actor-only base angular velocity rotated by the same per-env IMU mounting error."""
+    asset = env.scene[asset_cfg.name]
+    q = _imu_misalignment_quat(env, math.radians(max_angle_deg))
+    return quat_apply(q, asset.data.root_link_ang_vel_b)
+
+
+def com_range_curriculum(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    event_name: str = "base_com",
+    range_stages: list[dict[str, Any]] | None = None,
+) -> torch.Tensor:
+    """Ramp the live EventManager CoM randomization range (meters) by training step."""
+    del env_ids
+    if not range_stages:
+        return torch.tensor(0.0, device=env.device)
+    event_cfg = env.event_manager.get_term_cfg(event_name)
+    current_range = float(range_stages[0]["range"])
+    for stage in range_stages:
+        if env.common_step_counter >= int(stage["step"]):
+            current_range = float(stage["range"])
+    event_cfg.params["ranges"] = {
+        0: (-current_range, current_range),
+        1: (-current_range, current_range),
+        2: (-current_range, current_range),
+    }
+    return torch.tensor(current_range, device=env.device)
 
 
 # ---------------------------------------------------------------------------

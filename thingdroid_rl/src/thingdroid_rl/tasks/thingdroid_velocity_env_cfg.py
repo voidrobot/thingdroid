@@ -31,6 +31,19 @@ from thingdroid_rl.tasks import mdp as td_mdp
 
 NUM_STEPS_PER_ENV = 24
 
+# Microduck-ported Domain Randomization toggles & ThingDroid-scaled ranges
+ENABLE_MASS_INERTIA_DR = True
+MASS_INERTIA_RANGE = (0.95, 1.05)  # +/-5% physics-consistent mass + inertia via dr.pseudo_inertia
+ENABLE_IMU_ORIENTATION_DR = True
+IMU_MISALIGN_MAX_DEG = 5.0  # per-env constant BNO055 mounting error (Actor only)
+ENABLE_IMU_DELAY_DR = True
+IMU_DELAY_MAX_LAG = 1  # 0..1 control step (+/-20 ms at 50 Hz, Actor only)
+IMU_DELAY_UPDATE_PERIOD = 64
+ENABLE_ENCODER_BIAS_DR = True
+ENCODER_BIAS_RANGE = (-0.015, 0.015)  # +/-0.86 deg per-joint constant bias (Actor only)
+ENABLE_COM_CURRICULUM = True
+COM_INIT_RANGE = 0.003  # +/-3 mm initial, ramped to +/-8 mm (within +19 mm 4-finger margin)
+
 
 def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     """Build the ThingDroid 5-finger flat velocity tracking environment config."""
@@ -146,15 +159,43 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     del cfg.observations["actor"].terms["height_scan"]
     del cfg.observations["critic"].terms["height_scan"]
 
-    cfg.observations["actor"].terms["base_ang_vel"] = deepcopy(cfg.observations["actor"].terms["base_ang_vel"])
-    cfg.observations["actor"].terms["projected_gravity"] = deepcopy(cfg.observations["actor"].terms["projected_gravity"])
-    cfg.observations["actor"].terms["joint_pos"] = deepcopy(cfg.observations["actor"].terms["joint_pos"])
-    cfg.observations["actor"].terms["joint_vel"] = deepcopy(cfg.observations["actor"].terms["joint_vel"])
+    # Deepcopy both actor and critic terms before mutating params/noise/delay (prevents shared-dict leaks)
+    for grp in ("actor", "critic"):
+        for term in ("base_ang_vel", "projected_gravity", "joint_pos", "joint_vel"):
+            cfg.observations[grp].terms[term] = deepcopy(cfg.observations[grp].terms[term])
 
     cfg.observations["actor"].terms["base_ang_vel"].noise = Unoise(n_min=-0.03, n_max=0.03)
     cfg.observations["actor"].terms["projected_gravity"].noise = Unoise(n_min=-0.01, n_max=0.01)
     cfg.observations["actor"].terms["joint_pos"].noise = Unoise(n_min=-0.002, n_max=0.002)
     cfg.observations["actor"].terms["joint_vel"].noise = Unoise(n_min=-0.25, n_max=0.25)
+
+    # Actor-only IMU mounting-misalignment DR & IMU observation delay (disabled in play mode)
+    if ENABLE_IMU_ORIENTATION_DR and not play:
+        cfg.observations["actor"].terms["base_ang_vel"].func = td_mdp.base_ang_vel_imu_misaligned
+        cfg.observations["actor"].terms["base_ang_vel"].params = {
+            "max_angle_deg": IMU_MISALIGN_MAX_DEG,
+            "asset_cfg": SceneEntityCfg("robot"),
+        }
+        cfg.observations["actor"].terms["projected_gravity"].func = td_mdp.projected_gravity_imu_misaligned
+        cfg.observations["actor"].terms["projected_gravity"].params = {
+            "max_angle_deg": IMU_MISALIGN_MAX_DEG,
+            "asset_cfg": SceneEntityCfg("robot"),
+        }
+    if ENABLE_IMU_DELAY_DR and not play:
+        for imu_term in ("base_ang_vel", "projected_gravity"):
+            cfg.observations["actor"].terms[imu_term].delay_min_lag = 0
+            cfg.observations["actor"].terms[imu_term].delay_max_lag = IMU_DELAY_MAX_LAG
+            cfg.observations["actor"].terms[imu_term].delay_update_period = IMU_DELAY_UPDATE_PERIOD
+
+    # Actor-only encoder bias DR (critic always receives unbiased true joint positions)
+    if ENABLE_ENCODER_BIAS_DR and not play:
+        cfg.events["encoder_bias"].params["bias_range"] = ENCODER_BIAS_RANGE
+        cfg.observations["actor"].terms["joint_pos"].params["biased"] = True
+        cfg.observations["critic"].terms["joint_pos"].params["biased"] = False
+    else:
+        cfg.events.pop("encoder_bias", None)
+        cfg.observations["actor"].terms["joint_pos"].params["biased"] = False
+        cfg.observations["critic"].terms["joint_pos"].params["biased"] = False
 
     # 1-step lag on joint velocity matching Dynamixel moving-average present velocity
     cfg.observations["actor"].terms["joint_vel"].delay_min_lag = 1
@@ -331,7 +372,7 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     # Additional 5-finger stability & safety terms
     cfg.rewards["base_height"] = RewardTermCfg(
         func=td_mdp.base_height_l2,
-        weight=-15.0,
+        weight=-22.0,
         params={"target_height": 0.140, "asset_cfg": SceneEntityCfg("robot")},
     )
     cfg.rewards["palm_contact"] = RewardTermCfg(
@@ -396,7 +437,21 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     )
     cfg.events["foot_friction"].params["ranges"] = (0.7, 1.2)
     cfg.events["base_com"].params["asset_cfg"] = SceneEntityCfg("robot", body_names=("root_body",))
-    cfg.events["base_com"].params["ranges"] = {0: (-0.004, 0.004), 1: (-0.004, 0.004), 2: (-0.004, 0.004)}
+    cfg.events["base_com"].params["ranges"] = {
+        0: (-COM_INIT_RANGE, COM_INIT_RANGE),
+        1: (-COM_INIT_RANGE, COM_INIT_RANGE),
+        2: (-COM_INIT_RANGE, COM_INIT_RANGE),
+    }
+    if ENABLE_MASS_INERTIA_DR:
+        _mi_lo, _mi_hi = MASS_INERTIA_RANGE
+        cfg.events["randomize_mass_inertia"] = EventTermCfg(
+            func=dr.pseudo_inertia,
+            mode="startup",
+            params={
+                "asset_cfg": SceneEntityCfg("robot", body_names=("root_body",)),
+                "alpha_range": (math.log(_mi_lo) / 2.0, math.log(_mi_hi) / 2.0),
+            },
+        )
     cfg.events["push_robot"].interval_range_s = (4.0, 8.0)
     cfg.events["push_robot"].params["velocity_range"] = {
         "x": (-0.15, 0.15),
@@ -520,6 +575,18 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
             ],
         },
     )
+    if ENABLE_COM_CURRICULUM:
+        cfg.curriculum["com_range"] = CurriculumTermCfg(
+            func=td_mdp.com_range_curriculum,
+            params={
+                "event_name": "base_com",
+                "range_stages": [
+                    {"step": 0, "range": 0.003},
+                    {"step": 400 * NUM_STEPS_PER_ENV, "range": 0.005},
+                    {"step": 800 * NUM_STEPS_PER_ENV, "range": 0.008},
+                ],
+            },
+        )
 
     if play:
         cfg.observations["actor"].enable_corruption = False
