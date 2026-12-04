@@ -104,19 +104,20 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     # --- Actions (20 DOF joint position offsets from HOME_FRAME) ---
     joint_pos_action = cfg.actions["joint_pos"]
     assert isinstance(joint_pos_action, JointPositionActionCfg)
-    joint_pos_action.scale = 0.8
+    joint_pos_action.scale = 0.5
 
     # --- Commands (root_body == IMU frame: +Y forward/middle, +/-X crab-walk, +/-Z turn) ---
+    # Start with only 2% standing envs (microduck_rl recipe) so walking is discovered first.
     cfg.commands["twist"] = td_mdp.AxisAlignedVelocityCommandCfg(
         entity_name="robot",
         resampling_time_range=(3.0, 6.0),
-        rel_standing_envs=0.10,
+        rel_standing_envs=0.02,
         rel_heading_envs=0.0,
         rel_forward_envs=0.0,
         heading_command=False,
         debug_vis=True,
-        forward_prob=0.40,
-        crab_prob=0.30,
+        forward_prob=0.45,
+        crab_prob=0.33,
         turn_prob=0.20,
         forward_speed_range=(0.05, 0.25),
         crab_speed_range=(0.04, 0.15),
@@ -162,19 +163,35 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
         params={"sensor_name": "feet_ground_contact"},
     )
 
-    # --- Rewards (5-finger tuned: sharp velocity std so standing still earns ~0 tracking reward) ---
-    cfg.rewards["track_linear_velocity"].weight = 4.5
-    cfg.rewards["track_linear_velocity"].params["std"] = 0.08
-    cfg.rewards["track_angular_velocity"].weight = 2.5
-    cfg.rewards["track_angular_velocity"].params["std"] = 0.25
+    # --- Rewards (anti-statue multi-finger recipe: dense progress + stillness penalty) ---
+    cfg.rewards["track_linear_velocity"].weight = 3.0
+    cfg.rewards["track_linear_velocity"].params["std"] = 0.12
+    cfg.rewards["track_angular_velocity"].weight = 1.0
+    cfg.rewards["track_angular_velocity"].params["std"] = 0.35
 
-    cfg.rewards["upright"].weight = 1.0
+    cfg.rewards["vel_progress"] = RewardTermCfg(
+        func=td_mdp.vel_progress,
+        weight=15.0,
+        params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
+    )
+    cfg.rewards["ang_progress"] = RewardTermCfg(
+        func=td_mdp.ang_progress,
+        weight=3.0,
+        params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
+    )
+    cfg.rewards["stillness"] = RewardTermCfg(
+        func=td_mdp.stillness_penalty,
+        weight=-3.0,
+        params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
+    )
+
+    cfg.rewards["upright"].weight = 0.4
     cfg.rewards["upright"].params["asset_cfg"] = SceneEntityCfg("robot", body_names=("root_body",))
     cfg.rewards["upright"].params["std"] = math.sqrt(0.15)
 
     std_standing = {r"^joint.*": 0.12}
     std_walking = {r"^joint.*": 0.65}
-    cfg.rewards["pose"].weight = 0.35
+    cfg.rewards["pose"].weight = 0.15
     cfg.rewards["pose"].params["std_standing"] = std_standing
     cfg.rewards["pose"].params["std_walking"] = std_walking
     cfg.rewards["pose"].params["std_running"] = std_walking
@@ -185,38 +202,38 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     cfg.rewards["body_ang_vel"].params["asset_cfg"] = SceneEntityCfg("robot", body_names=("root_body",))
     cfg.rewards["angular_momentum"].weight = 0.0
 
-    # Replace stock summed feet_air_time with 5-finger normalized mean
+    # Strong 5-finger normalized air_time reward (microduck_rl uses 3.0) to break stand-still local optimum
     cfg.rewards["air_time"] = RewardTermCfg(
         func=td_mdp.feet_air_time_mean,
-        weight=0.8,
+        weight=2.5,
         params={
             "sensor_name": "feet_ground_contact",
-            "threshold_min": 0.05,
+            "threshold_min": 0.06,
             "threshold_max": 0.25,
             "command_name": "twist",
-            "command_threshold": 0.03,
+            "command_threshold": 0.02,
         },
     )
 
-    # Adjust clearance/swing targets for small hand scale (25 mm lift)
+    # Adjust clearance/swing targets for small hand scale (20 mm lift, matching microduck_rl)
     cfg.rewards["foot_clearance"].weight = -0.5
-    cfg.rewards["foot_clearance"].params["target_height"] = 0.025
-    cfg.rewards["foot_clearance"].params["command_threshold"] = 0.03
+    cfg.rewards["foot_clearance"].params["target_height"] = 0.020
+    cfg.rewards["foot_clearance"].params["command_threshold"] = 0.02
     cfg.rewards["foot_clearance"].params["asset_cfg"] = SceneEntityCfg("robot", site_names=FINGER_TIP_SITES)
 
     cfg.rewards["foot_swing_height"].weight = -0.15
-    cfg.rewards["foot_swing_height"].params["target_height"] = 0.025
-    cfg.rewards["foot_swing_height"].params["command_threshold"] = 0.03
+    cfg.rewards["foot_swing_height"].params["target_height"] = 0.020
+    cfg.rewards["foot_swing_height"].params["command_threshold"] = 0.02
 
-    cfg.rewards["foot_slip"].weight = -0.15
-    cfg.rewards["foot_slip"].params["command_threshold"] = 0.03
+    cfg.rewards["foot_slip"].weight = -0.10
+    cfg.rewards["foot_slip"].params["command_threshold"] = 0.02
     cfg.rewards["foot_slip"].params["asset_cfg"] = SceneEntityCfg("robot", site_names=FINGER_TIP_SITES)
 
     cfg.rewards["soft_landing"].weight = -1e-4
-    cfg.rewards["soft_landing"].params["command_threshold"] = 0.03
+    cfg.rewards["soft_landing"].params["command_threshold"] = 0.02
 
     cfg.rewards["dof_pos_limits"].weight = -1.5
-    cfg.rewards["action_rate_l2"].weight = -0.005
+    cfg.rewards["action_rate_l2"].weight = -0.001
 
     # Additional 5-finger stability & safety terms
     cfg.rewards["base_height"] = RewardTermCfg(
@@ -316,10 +333,10 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
         params={
             "reward_name": "action_rate_l2",
             "weight_stages": [
-                {"step": 0, "weight": -0.005},
-                {"step": 300 * NUM_STEPS_PER_ENV, "weight": -0.02},
-                {"step": 600 * NUM_STEPS_PER_ENV, "weight": -0.06},
-                {"step": 1000 * NUM_STEPS_PER_ENV, "weight": -0.15},
+                {"step": 0, "weight": -0.001},
+                {"step": 400 * NUM_STEPS_PER_ENV, "weight": -0.02},
+                {"step": 800 * NUM_STEPS_PER_ENV, "weight": -0.08},
+                {"step": 1200 * NUM_STEPS_PER_ENV, "weight": -0.20},
             ],
         },
     )
@@ -339,7 +356,7 @@ ThingDroidRlCfg = RslRlOnPolicyRunnerCfg(
         obs_normalization=True,
         distribution_cfg={
             "class_name": "GaussianDistribution",
-            "init_std": 1.0,
+            "init_std": 0.5,
             "std_type": "scalar",
         },
     ),

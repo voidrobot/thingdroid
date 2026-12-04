@@ -30,8 +30,9 @@ def test_env_cfg_invariants() -> None:
 
 
 def test_env_gpu_rollout_obs_action_dims_and_axis_aligned_commands() -> None:
-    cfg = make_thingdroid_velocity_env_cfg(play=False)
+    cfg = make_thingdroid_velocity_env_cfg(play=True)
     cfg.scene.num_envs = 16
+    cfg.events["reset_robot_joints"].params["position_range"] = (0.0, 0.0)
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
 
     env = ManagerBasedRlEnv(cfg=cfg, device=device)

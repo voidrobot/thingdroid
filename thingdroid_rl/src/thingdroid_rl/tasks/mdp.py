@@ -132,6 +132,64 @@ def feet_air_time_mean(
     return reward
 
 
+def vel_progress(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Dense linear progress reward along the commanded XY velocity direction (capped at |cmd_xy|)."""
+    asset = env.scene[asset_cfg.name]
+    cmd = env.command_manager.get_command(command_name)
+    cmd_xy = cmd[:, :2]
+    cmd_speed = torch.norm(cmd_xy, dim=1)
+    active = cmd_speed > 0.02
+    cmd_dir = cmd_xy / torch.clamp(cmd_speed.unsqueeze(-1), min=1e-6)
+    vel_xy = asset.data.root_link_lin_vel_b[:, :2]
+    proj = torch.sum(vel_xy * cmd_dir, dim=1)
+    # Linear reward capped at commanded speed; penalize backward drift slightly
+    progress = torch.clamp(proj, min=-0.10)
+    progress = torch.minimum(progress, cmd_speed)
+    return torch.where(active, progress, torch.zeros_like(progress))
+
+
+def ang_progress(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Dense angular progress reward along the commanded yaw direction (capped at |cmd_wz|)."""
+    asset = env.scene[asset_cfg.name]
+    cmd = env.command_manager.get_command(command_name)
+    cmd_wz = cmd[:, 2]
+    cmd_mag = torch.abs(cmd_wz)
+    active = cmd_mag > 0.15
+    wz = asset.data.root_link_ang_vel_b[:, 2]
+    proj = wz * torch.sign(cmd_wz)
+    progress = torch.minimum(torch.clamp(proj, min=-0.5), cmd_mag)
+    return torch.where(active, progress, torch.zeros_like(progress))
+
+
+def stillness_penalty(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    lin_cmd_thresh: float = 0.03,
+    lin_vel_thresh: float = 0.02,
+    ang_cmd_thresh: float = 0.20,
+    ang_vel_thresh: float = 0.08,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Return 1.0 when commanded to move/turn but staying nearly frozen (breaks 3-finger tripod statue)."""
+    asset = env.scene[asset_cfg.name]
+    cmd = env.command_manager.get_command(command_name)
+    lin_cmd = torch.norm(cmd[:, :2], dim=1)
+    ang_cmd = torch.abs(cmd[:, 2])
+    lin_vel = torch.norm(asset.data.root_link_lin_vel_b[:, :2], dim=1)
+    ang_vel = torch.abs(asset.data.root_link_ang_vel_b[:, 2])
+    still_lin = (lin_cmd > lin_cmd_thresh) & (lin_vel < lin_vel_thresh)
+    still_ang = (ang_cmd > ang_cmd_thresh) & (ang_vel < ang_vel_thresh)
+    return (still_lin | still_ang).float()
+
+
 def base_height_l2(
     env: ManagerBasedRlEnv,
     target_height: float = 0.135,

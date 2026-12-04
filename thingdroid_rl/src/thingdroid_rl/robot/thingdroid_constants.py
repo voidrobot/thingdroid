@@ -79,12 +79,12 @@ FIVE_FINGER_COLLISION = CollisionCfg(
 )
 
 # Stage 1 provisional BAM actuator: xl330 m6 friction/armature + XC330-T288-T kt/R/vin/current_limit.
-# kp_fw=800 matches Allegro Hand V6 firmware default P=800 (K_eff ≈ 2.12 N*m/rad).
+# kp_fw=600 balances stiffness (K_eff ≈ 1.59 N*m/rad) and MuJoCo Warp solver speed.
 XC330_PROVISIONAL_ACTUATOR_CFG = XC330BamActuatorCfg(
     json_path=str(XC330_PROVISIONAL_JSON),
     target_names_expr=(r"^joint.*",),
     vin=11.1,
-    kp_fw=800.0,
+    kp_fw=600.0,
     max_current=0.80,
     vin_range=(10.5, 11.8),
     vin_drop_gain_range=(0.0, 0.15),
