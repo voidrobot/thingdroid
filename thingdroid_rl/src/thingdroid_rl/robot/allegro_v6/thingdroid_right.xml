@@ -53,12 +53,12 @@
   </asset>
 
   <worldbody>
-    <body name="base_link">
-      <inertial pos="0.0525858 0.00272047 0.000124229" quat="0.600546 0.381721 -0.615787 0.33829" mass="0.516633" diaginertia="0.000388687 0.000279275 0.000216815"/>
-      <joint name="base_freejoint" type="free"/>
-      <site name="imu" size="0.008" pos="0.052748 0.00335727 0.00268191" group="3"/>
-      <frame quat="0.5 0.5 0.5 0.5">
-        <geom pos="-1.82146e-17 -2.60209e-17 -3.46945e-16" quat="1 0 0 0" type="mesh" contype="0" conaffinity="0" group="2" rgba="0.85 0.85 0.88 1" density="0" mesh="Palm"/>
+    <body name="root_body">
+      <inertial pos="-0.00272047 0.0525858 0.000124229" quat="0.185443 0.705345 -0.16551 0.663857" mass="0.516633" diaginertia="0.000388687 0.000279275 0.000216815"/>
+      <joint name="root_freejoint" type="free"/>
+      <site name="imu" size="0.008" pos="-0.00335727 0.052748 0.00268191" group="3"/>
+      <frame quat="0 0 0.707107 0.707107">
+        <geom pos="-1.77809e-17 -2.42861e-17 -3.26128e-16" quat="1 0 0 0" type="mesh" contype="0" conaffinity="0" group="2" rgba="0.85 0.85 0.88 1" density="0" mesh="Palm"/>
         <geom name="palm_collision" size="0.0559287 0.0293141 0.0535" pos="0.0016925 0.00400831 0.0565" type="box" condim="1" group="3" rgba="0.2 0.6 0.9 0.35"/>
         <body name="thumb_0" pos="0.051446 -0.00185899 0.0254687" quat="-0.258661 -0.00242345 -0.965923 0.00904996">
           <inertial pos="-0.0206546 0.00228906 -0.0111894" quat="0.705505 0.708703 0.000180688 0.00167419" mass="0.0411" diaginertia="4.53398e-06 3.56738e-06 2.0636e-06"/>
@@ -249,39 +249,39 @@
   </worldbody>
 
   <contact>
-    <exclude body1="base_link" body2="thumb_0"/>
+    <exclude body1="root_body" body2="thumb_0"/>
     <exclude body1="thumb_0" body2="thumb_1"/>
     <exclude body1="thumb_1" body2="thumb_2"/>
     <exclude body1="thumb_2" body2="thumb_3"/>
-    <exclude body1="base_link" body2="index_0"/>
+    <exclude body1="root_body" body2="index_0"/>
     <exclude body1="index_0" body2="index_1"/>
     <exclude body1="index_1" body2="index_2"/>
     <exclude body1="index_2" body2="index_3"/>
-    <exclude body1="base_link" body2="middle_0"/>
+    <exclude body1="root_body" body2="middle_0"/>
     <exclude body1="middle_0" body2="middle_1"/>
     <exclude body1="middle_1" body2="middle_2"/>
     <exclude body1="middle_2" body2="middle_3"/>
-    <exclude body1="base_link" body2="ring_0"/>
+    <exclude body1="root_body" body2="ring_0"/>
     <exclude body1="ring_0" body2="ring_1"/>
     <exclude body1="ring_1" body2="ring_2"/>
     <exclude body1="ring_2" body2="ring_3"/>
-    <exclude body1="base_link" body2="pinky_0"/>
+    <exclude body1="root_body" body2="pinky_0"/>
     <exclude body1="pinky_0" body2="pinky_1"/>
     <exclude body1="pinky_1" body2="pinky_2"/>
     <exclude body1="pinky_2" body2="pinky_3"/>
-    <exclude body1="base_link" body2="thumb_1"/>
+    <exclude body1="root_body" body2="thumb_1"/>
     <exclude body1="thumb_0" body2="thumb_2"/>
     <exclude body1="thumb_1" body2="thumb_3"/>
-    <exclude body1="base_link" body2="index_1"/>
+    <exclude body1="root_body" body2="index_1"/>
     <exclude body1="index_0" body2="index_2"/>
     <exclude body1="index_1" body2="index_3"/>
-    <exclude body1="base_link" body2="middle_1"/>
+    <exclude body1="root_body" body2="middle_1"/>
     <exclude body1="middle_0" body2="middle_2"/>
     <exclude body1="middle_1" body2="middle_3"/>
-    <exclude body1="base_link" body2="ring_1"/>
+    <exclude body1="root_body" body2="ring_1"/>
     <exclude body1="ring_0" body2="ring_2"/>
     <exclude body1="ring_1" body2="ring_3"/>
-    <exclude body1="base_link" body2="pinky_1"/>
+    <exclude body1="root_body" body2="pinky_1"/>
     <exclude body1="pinky_0" body2="pinky_2"/>
     <exclude body1="pinky_1" body2="pinky_3"/>
   </contact>
@@ -314,6 +314,6 @@
     <gyro site="imu" name="imu_ang_vel"/>
     <velocimeter site="imu" name="imu_lin_vel"/>
     <accelerometer site="imu" name="imu_accel"/>
-    <subtreeangmom body="base_link" name="root_angmom"/>
+    <subtreeangmom body="root_body" name="root_angmom"/>
   </sensor>
 </mujoco>

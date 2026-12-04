@@ -36,37 +36,37 @@ def get_thingdroid_right_spec() -> mujoco.MjSpec:
     return mujoco.MjSpec.from_file(str(THINGDROID_RIGHT_XML))
 
 
-# Verified 5-finger arched HOME stance (canonical base_link: +X=middle/forward, +Y=thumb/left, +Z=up).
-# CoM convex-hull margin = 27.81 mm, zero self-collisions, 5-tip exact floor contact, 5s static hold OK.
+# Verified 5-finger arched HOME stance (root_body == real BNO055 IMU frame: +X=pinky, +Y=middle/forward, +Z=up).
+# CoM convex-hull margin = 27.93 mm, zero self-collisions, 5-tip exact floor contact, 5s static hold OK.
 HOME_FRAME = EntityCfg.InitialStateCfg(
-    pos=(0.0, 0.0, 0.14057),
-    rot=(0.99049, 0.012725, 0.136983, -0.00176),
+    pos=(0.0, 0.0, 0.14062),
+    rot=(0.990469, -0.137184, 0.012222, 0.001693),
     joint_pos={
         # Thumb (joint00..03)
-        "joint00": 0.8500,
-        "joint01": 0.2617,
-        "joint02": 0.5650,
-        "joint03": 0.4637,
+        "joint00": 0.8518,
+        "joint01": 0.2603,
+        "joint02": 0.5649,
+        "joint03": 0.4634,
         # Index (joint10..13)
         "joint10": 0.1456,
-        "joint11": 0.5961,
-        "joint12": 0.5391,
-        "joint13": 0.3266,
+        "joint11": 0.5977,
+        "joint12": 0.5407,
+        "joint13": 0.3274,
         # Middle (joint20..23)
-        "joint20": 0.0042,
+        "joint20": 0.0064,
         "joint21": 0.4894,
-        "joint22": 0.5524,
-        "joint23": 0.3697,
+        "joint22": 0.5527,
+        "joint23": 0.3699,
         # Ring (joint30..33)
-        "joint30": -0.1490,
-        "joint31": 0.5302,
-        "joint32": 0.5522,
-        "joint33": 0.3581,
+        "joint30": -0.1496,
+        "joint31": 0.5299,
+        "joint32": 0.5510,
+        "joint33": 0.3572,
         # Pinky (joint40..43)
-        "joint40": -0.3474,
-        "joint41": 0.5696,
-        "joint42": 0.5451,
-        "joint43": 0.3398,
+        "joint40": -0.3476,
+        "joint41": 0.5700,
+        "joint42": 0.5461,
+        "joint43": 0.3405,
     },
     joint_vel={".*": 0.0},
 )
@@ -79,11 +79,12 @@ FIVE_FINGER_COLLISION = CollisionCfg(
 )
 
 # Stage 1 provisional BAM actuator: xl330 m6 friction/armature + XC330-T288-T kt/R/vin/current_limit.
+# kp_fw=800 matches Allegro Hand V6 firmware default P=800 (K_eff ≈ 2.12 N*m/rad).
 XC330_PROVISIONAL_ACTUATOR_CFG = XC330BamActuatorCfg(
     json_path=str(XC330_PROVISIONAL_JSON),
     target_names_expr=(r"^joint.*",),
     vin=11.1,
-    kp_fw=400.0,
+    kp_fw=800.0,
     max_current=0.80,
     vin_range=(10.5, 11.8),
     vin_drop_gain_range=(0.0, 0.15),

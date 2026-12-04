@@ -21,9 +21,9 @@ if TYPE_CHECKING:
 class AxisAlignedVelocityCommand(UniformVelocityCommand):
     """Axis-aligned velocity command sampler for 5-finger gait bootstrapping.
 
-    Samples mutually exclusive command slices per environment:
-    - Forward (+X, middle-finger direction): `forward_prob` (default 40%)
-    - Crab-walk (+/-Y, thumb/pinky lateral direction): `crab_prob` (default 30%)
+    Uses `root_body` (real BNO055 IMU frame: +X=pinky, +Y=middle/forward, +Z=up):
+    - Forward (+Y, middle-finger direction): `forward_prob` (default 40%)
+    - Crab-walk (+/-X, thumb/pinky lateral direction): `crab_prob` (default 30%)
     - Turn-in-place (+/-Z yaw rotation): `turn_prob` (default 20%)
     - Standing ([0, 0, 0]): remaining probability (default 10%)
     """
@@ -47,14 +47,14 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
         p_crab = p_fwd + self.cfg.crab_prob
         p_turn = p_crab + self.cfg.turn_prob
 
-        # 1. Pure forward (+X, middle-finger direction)
+        # 1. Pure forward (+Y, middle-finger direction)
         fwd_mask = u < p_fwd
         if fwd_mask.any():
             ids = env_ids[fwd_mask]
             lo, hi = self.cfg.forward_speed_range
-            self.vel_command_b[ids, 0] = torch.empty(len(ids), device=dev).uniform_(lo, hi)
+            self.vel_command_b[ids, 1] = torch.empty(len(ids), device=dev).uniform_(lo, hi)
 
-        # 2. Pure crab-walk (+/-Y, thumb/pinky lateral direction)
+        # 2. Pure crab-walk (+/-X, thumb/pinky lateral direction)
         crab_mask = (u >= p_fwd) & (u < p_crab)
         if crab_mask.any():
             ids = env_ids[crab_mask]
@@ -65,7 +65,7 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
                 torch.ones(len(ids), device=dev),
                 -torch.ones(len(ids), device=dev),
             )
-            self.vel_command_b[ids, 1] = sign * mag
+            self.vel_command_b[ids, 0] = sign * mag
 
         # 3. Pure turn-in-place (+/-Z yaw)
         turn_mask = (u >= p_crab) & (u < p_turn)
@@ -196,6 +196,16 @@ def foot_air_time_safe(env: ManagerBasedRlEnv, sensor_name: str) -> torch.Tensor
 # ---------------------------------------------------------------------------
 # Terminations, events, and curricula
 # ---------------------------------------------------------------------------
+
+
+def min_base_height(
+    env: ManagerBasedRlEnv,
+    min_height: float = 0.085,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Terminate if `root_body` drops below `min_height` (prevents knuckle-collapse local optima)."""
+    asset = env.scene[asset_cfg.name]
+    return asset.data.root_link_pos_w[:, 2] < min_height
 
 
 def nan_state(

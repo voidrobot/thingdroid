@@ -177,41 +177,31 @@ def _build_scene_xml(
 
 
 def _patch_urdf_with_floating_root(urdf_path: Path, assets_dir: Path, mesh_src_dir: Path) -> str:
-    """Wrap URDF with a canonical `base_link` (+X=middle/forward, +Y=thumb/left, +Z=back-of-hand/up).
+    """Wrap URDF with `root_body` aligned to the real BNO055 IMU frame (+X=pinky, +Y=middle/forward, +Z=back-of-hand/up).
 
-    Renames original URDF `base_link` to `palm_raw` and attaches it via a fixed joint rotated by
-    `rpy=(+pi/2, 0, +pi/2)`. MuJoCo's `fusestatic="true"` fuses `palm_raw` and `palm_s1..s3` into
-    the canonical `base_link` with exact rotated inertia, CoM, and child transforms.
+    Keeps the original URDF `base_link` name untouched and attaches it to `root_body` via a fixed
+    joint rotated by `rpy=(+pi/2, 0, pi)`. MuJoCo's `fusestatic="true"` fuses `base_link` and
+    `palm_s1..s3` into `root_body` with exact rotated inertia, CoM, and child transforms.
     """
     raw_xml = _patch_urdf_for_mujoco(urdf_path, assets_dir, mesh_src_dir)
     root = ET.fromstring(raw_xml)
 
-    # Rename original `base_link` -> `palm_raw`
-    for link in root.findall("link"):
-        if link.attrib.get("name") == "base_link":
-            link.attrib["name"] = "palm_raw"
-    for joint in root.findall("joint"):
-        parent = joint.find("parent")
-        if parent is not None and parent.attrib.get("link") == "base_link":
-            parent.attrib["link"] = "palm_raw"
-
     world_link = ET.Element("link", {"name": "world_root"})
-    canon_base = ET.Element("link", {"name": "base_link"})
+    root_body = ET.Element("link", {"name": "root_body"})
 
-    root_joint = ET.Element("joint", {"name": "base_freejoint", "type": "floating"})
+    root_joint = ET.Element("joint", {"name": "root_freejoint", "type": "floating"})
     ET.SubElement(root_joint, "parent", {"link": "world_root"})
-    ET.SubElement(root_joint, "child", {"link": "base_link"})
+    ET.SubElement(root_joint, "child", {"link": "root_body"})
     ET.SubElement(root_joint, "origin", {"xyz": "0 0 0", "rpy": "0 0 0"})
 
-    align_joint = ET.Element("joint", {"name": "palm_align_fixed", "type": "fixed"})
-    ET.SubElement(align_joint, "parent", {"link": "base_link"})
-    ET.SubElement(align_joint, "child", {"link": "palm_raw"})
-    half_pi = math.pi / 2.0
-    ET.SubElement(align_joint, "origin", {"xyz": "0 0 0", "rpy": f"{half_pi} 0 {half_pi}"})
+    align_joint = ET.Element("joint", {"name": "root_to_base_link_fixed", "type": "fixed"})
+    ET.SubElement(align_joint, "parent", {"link": "root_body"})
+    ET.SubElement(align_joint, "child", {"link": "base_link"})
+    ET.SubElement(align_joint, "origin", {"xyz": "0 0 0", "rpy": f"{math.pi / 2.0} 0 {math.pi}"})
 
     # Insert after <mujoco>
     root.insert(1, world_link)
-    root.insert(2, canon_base)
+    root.insert(2, root_body)
     root.insert(3, root_joint)
     root.insert(4, align_joint)
     return ET.tostring(root, encoding="unicode")
@@ -255,9 +245,9 @@ def convert_urdf_to_mjcf(
         geom.group = 2
         geom.rgba = [0.85, 0.85, 0.88, 1.0]
 
-    # Verify body and joint counts (world + base_link + 20 active links = 22 bodies; 1 free + 20 hinge = 21 joints)
-    base_body = spec.body("base_link")
-    assert base_body is not None, "Expected base_link body in MjSpec"
+    # Verify root_body exists
+    root_body = spec.body("root_body")
+    assert root_body is not None, "Expected root_body in MjSpec"
 
     # Configure joint defaults and add position actuators for standalone viewing/stance testing
     hinge_joints = []
@@ -287,15 +277,14 @@ def convert_urdf_to_mjcf(
     assert len(hinge_joints) == 20, f"Expected 20 hinge joints, got {len(hinge_joints)}"
 
     # Add primitive collision geoms per active body (skip fixed tactile pads *_s1/s2/s3
-    # and `base_link` since `palm_raw` holds the palm STL and fuses into `base_link`)
+    # and `root_body` since `base_link` holds the palm STL and fuses into `root_body`)
     for body in spec.bodies:
         bname = body.name
-        if bname in ("world", "base_link") or bname.endswith(("_s1", "_s2", "_s3")):
+        if bname in ("world", "root_body") or bname.endswith(("_s1", "_s2", "_s3")):
             continue
-        urdf_key = "base_link" if bname == "palm_raw" else bname
-        if urdf_key in link_stl:
-            stl_path = assets_dir / link_stl[urdf_key]
-            shrink = 0.003 if urdf_key == "base_link" else 0.0015
+        if bname in link_stl:
+            stl_path = assets_dir / link_stl[bname]
+            shrink = 0.003 if bname == "base_link" else 0.0015
             center, half = _compute_mesh_box(stl_path, shrink=shrink)
             # For distal links (*_3), trim the -X fingertip end so the named fingertip
             # sphere (*_tip_collision) cleanly owns ground contact without box-corner overlap.
@@ -304,7 +293,7 @@ def convert_urdf_to_mjcf(
                 center[0] += trim
                 half[0] = max(half[0] - trim, 0.005)
             g = body.add_geom()
-            g.name = "palm_collision" if urdf_key == "base_link" else f"{bname}_collision"
+            g.name = "palm_collision" if bname == "base_link" else f"{bname}_collision"
             g.type = mujoco.mjtGeom.mjGEOM_BOX
             g.pos = center.tolist()
             g.size = half.tolist()
@@ -341,13 +330,13 @@ def convert_urdf_to_mjcf(
         tip_site.size = [0.005, 0.005, 0.005]
         tip_site.group = 3
 
-    # Add IMU site on base_link (canonical +X=forward, +Y=left, +Z=up, placed at palm CoM)
-    palm_raw = spec.body("palm_raw")
-    imu_pos_raw = np.array(palm_raw.ipos if palm_raw is not None else [0.0, 0.0, 0.05])
-    # Rotate URDF palm CoM into canonical base_link frame: [z, x, y]
-    imu_site = base_body.add_site()
+    # Add IMU site on root_body (aligned with real BNO055: +X=pinky, +Y=middle/forward, +Z=up)
+    urdf_base = spec.body("base_link")
+    imu_pos_raw = np.array(urdf_base.ipos if urdf_base is not None else [0.0, 0.0, 0.05])
+    # Rotate URDF base_link CoM into root_body frame: [-x, z, y]
+    imu_site = root_body.add_site()
     imu_site.name = "imu"
-    imu_site.pos = [float(imu_pos_raw[2]), float(imu_pos_raw[0]), float(imu_pos_raw[1])]
+    imu_site.pos = [float(-imu_pos_raw[0]), float(imu_pos_raw[2]), float(imu_pos_raw[1])]
     imu_site.quat = [1.0, 0.0, 0.0, 0.0]
     imu_site.size = [0.008, 0.008, 0.008]
     imu_site.group = 3
@@ -381,19 +370,20 @@ def convert_urdf_to_mjcf(
     s_angmom.name = "root_angmom"
     s_angmom.type = mujoco.mjtSensor.mjSENS_SUBTREEANGMOM
     s_angmom.objtype = mujoco.mjtObj.mjOBJ_BODY
-    s_angmom.objname = "base_link"
+    s_angmom.objname = "root_body"
 
     # Exclude parent-child and base-adjacent contact pairs to prevent spurious self-collisions
     excluded: set[tuple[str, str]] = set()
     for p, c in parent_child_pairs:
-        pair = tuple(sorted((p, c)))
+        p_name = "root_body" if p == "base_link" else p
+        pair = tuple(sorted((p_name, c)))
         if pair not in excluded:
             ex = spec.add_exclude()
-            ex.bodyname1, ex.bodyname2 = p, c
+            ex.bodyname1, ex.bodyname2 = p_name, c
             excluded.add(pair)
-    # Also exclude *_0 <-> *_2 and base_link <-> *_1 (proximal knuckles near palm)
+    # Also exclude *_0 <-> *_2 and root_body <-> *_1 (proximal knuckles near palm)
     for finger in FINGERS:
-        for b1, b2 in [("base_link", f"{finger}_1"), (f"{finger}_0", f"{finger}_2"), (f"{finger}_1", f"{finger}_3")]:
+        for b1, b2 in [("root_body", f"{finger}_1"), (f"{finger}_0", f"{finger}_2"), (f"{finger}_1", f"{finger}_3")]:
             pair = tuple(sorted((b1, b2)))
             if pair not in excluded:
                 ex = spec.add_exclude()
@@ -413,19 +403,19 @@ def convert_urdf_to_mjcf(
     xml_text = spec.to_xml()
     robot_xml_path.write_text(xml_text, encoding="utf-8")
 
-    # Emit scene.xml with the verified canonical 5-finger arched HOME keyframe
+    # Emit scene.xml with the verified root_body (IMU-aligned) 5-finger arched HOME keyframe
     scene_xml_path = out_dir / "scene.xml"
     scene_xml_path.write_text(
         _build_scene_xml(
             robot_xml_name=robot_xml_name,
-            init_pos=(0.0, 0.0, 0.14057),
-            init_quat=(0.99049, 0.012725, 0.136983, -0.00176),
+            init_pos=(0.0, 0.0, 0.14062),
+            init_quat=(0.990469, -0.137184, 0.012222, 0.001693),
             home_qpos=[
-                0.8500, 0.2617, 0.5650, 0.4637,
-                0.1456, 0.5961, 0.5391, 0.3266,
-                0.0042, 0.4894, 0.5524, 0.3697,
-                -0.1490, 0.5302, 0.5522, 0.3581,
-                -0.3474, 0.5696, 0.5451, 0.3398,
+                0.8518, 0.2603, 0.5649, 0.4634,
+                0.1456, 0.5977, 0.5407, 0.3274,
+                0.0064, 0.4894, 0.5527, 0.3699,
+                -0.1496, 0.5299, 0.5510, 0.3572,
+                -0.3476, 0.5700, 0.5461, 0.3405,
             ],
         ),
         encoding="utf-8",

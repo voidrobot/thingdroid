@@ -66,8 +66,8 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
 
     self_collision_cfg = ContactSensorCfg(
         name="self_collision",
-        primary=ContactMatch(mode="subtree", pattern="base_link", entity="robot"),
-        secondary=ContactMatch(mode="subtree", pattern="base_link", entity="robot"),
+        primary=ContactMatch(mode="subtree", pattern="root_body", entity="robot"),
+        secondary=ContactMatch(mode="subtree", pattern="root_body", entity="robot"),
         fields=("found",),
         reduce="none",
         num_slots=1,
@@ -90,7 +90,7 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     cfg.scene.sensors = (feet_ground_cfg, undesired_ground_cfg, self_collision_cfg, foot_height_scan_cfg)
     cfg.scene.terrain.terrain_type = "plane"
     cfg.scene.terrain.terrain_generator = None
-    cfg.viewer.body_name = "base_link"
+    cfg.viewer.body_name = "root_body"
     cfg.viewer.distance = 0.6
 
     # 5-finger simultaneous contacts require larger contact budget than bipedal default (35)
@@ -104,9 +104,9 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     # --- Actions (20 DOF joint position offsets from HOME_FRAME) ---
     joint_pos_action = cfg.actions["joint_pos"]
     assert isinstance(joint_pos_action, JointPositionActionCfg)
-    joint_pos_action.scale = 0.4
+    joint_pos_action.scale = 0.8
 
-    # --- Commands (axis-aligned: 40% forward, 30% crab-walk, 20% turn-in-place, 10% stand) ---
+    # --- Commands (root_body == IMU frame: +Y forward/middle, +/-X crab-walk, +/-Z turn) ---
     cfg.commands["twist"] = td_mdp.AxisAlignedVelocityCommandCfg(
         entity_name="robot",
         resampling_time_range=(3.0, 6.0),
@@ -122,8 +122,8 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
         crab_speed_range=(0.04, 0.15),
         turn_speed_range=(0.40, 1.00),
         ranges=td_mdp.AxisAlignedVelocityCommandCfg.Ranges(
-            lin_vel_x=(0.0, 0.25),
-            lin_vel_y=(-0.15, 0.15),
+            lin_vel_x=(-0.15, 0.15),
+            lin_vel_y=(0.0, 0.25),
             ang_vel_z=(-1.0, 1.0),
         ),
     )
@@ -163,13 +163,13 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     )
 
     # --- Rewards (5-finger tuned: sharp velocity std so standing still earns ~0 tracking reward) ---
-    cfg.rewards["track_linear_velocity"].weight = 4.0
-    cfg.rewards["track_linear_velocity"].params["std"] = 0.06  # std^2=0.0036 -> v=0 at 0.15 m/s gets ~0.002
+    cfg.rewards["track_linear_velocity"].weight = 4.5
+    cfg.rewards["track_linear_velocity"].params["std"] = 0.08
     cfg.rewards["track_angular_velocity"].weight = 2.5
-    cfg.rewards["track_angular_velocity"].params["std"] = 0.25  # std^2=0.0625 -> w=0 at 0.7 rad/s gets ~0.0004
+    cfg.rewards["track_angular_velocity"].params["std"] = 0.25
 
     cfg.rewards["upright"].weight = 1.0
-    cfg.rewards["upright"].params["asset_cfg"] = SceneEntityCfg("robot", body_names=("base_link",))
+    cfg.rewards["upright"].params["asset_cfg"] = SceneEntityCfg("robot", body_names=("root_body",))
     cfg.rewards["upright"].params["std"] = math.sqrt(0.15)
 
     std_standing = {r"^joint.*": 0.12}
@@ -182,7 +182,7 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     cfg.rewards["pose"].params["asset_cfg"] = SceneEntityCfg("robot", joint_names=(r"^joint.*",))
 
     cfg.rewards["body_ang_vel"].weight = -0.05
-    cfg.rewards["body_ang_vel"].params["asset_cfg"] = SceneEntityCfg("robot", body_names=("base_link",))
+    cfg.rewards["body_ang_vel"].params["asset_cfg"] = SceneEntityCfg("robot", body_names=("root_body",))
     cfg.rewards["angular_momentum"].weight = 0.0
 
     # Replace stock summed feet_air_time with 5-finger normalized mean
@@ -216,7 +216,7 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     cfg.rewards["soft_landing"].params["command_threshold"] = 0.03
 
     cfg.rewards["dof_pos_limits"].weight = -1.5
-    cfg.rewards["action_rate_l2"].weight = -0.02
+    cfg.rewards["action_rate_l2"].weight = -0.005
 
     # Additional 5-finger stability & safety terms
     cfg.rewards["base_height"] = RewardTermCfg(
@@ -252,7 +252,7 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
         "robot", geom_names=FINGER_TIP_COLLISION_GEOMS
     )
     cfg.events["foot_friction"].params["ranges"] = (0.7, 1.2)
-    cfg.events["base_com"].params["asset_cfg"] = SceneEntityCfg("robot", body_names=("base_link",))
+    cfg.events["base_com"].params["asset_cfg"] = SceneEntityCfg("robot", body_names=("root_body",))
     cfg.events["base_com"].params["ranges"] = {0: (-0.004, 0.004), 1: (-0.004, 0.004), 2: (-0.004, 0.004)}
     cfg.events["push_robot"].interval_range_s = (4.0, 8.0)
     cfg.events["push_robot"].params["velocity_range"] = {
@@ -299,6 +299,10 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
 
     # --- Terminations ---
     cfg.terminations["fell_over"].params["limit_angle"] = math.radians(60.0)
+    cfg.terminations["min_height"] = TerminationTermCfg(
+        func=td_mdp.min_base_height,
+        params={"min_height": 0.075, "asset_cfg": SceneEntityCfg("robot")},
+    )
     cfg.terminations["nan_state"] = TerminationTermCfg(
         func=td_mdp.nan_state,
         params={"asset_cfg": SceneEntityCfg("robot")},
@@ -312,10 +316,10 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
         params={
             "reward_name": "action_rate_l2",
             "weight_stages": [
-                {"step": 0, "weight": -0.02},
-                {"step": 300 * NUM_STEPS_PER_ENV, "weight": -0.08},
-                {"step": 600 * NUM_STEPS_PER_ENV, "weight": -0.20},
-                {"step": 1000 * NUM_STEPS_PER_ENV, "weight": -0.40},
+                {"step": 0, "weight": -0.005},
+                {"step": 300 * NUM_STEPS_PER_ENV, "weight": -0.02},
+                {"step": 600 * NUM_STEPS_PER_ENV, "weight": -0.06},
+                {"step": 1000 * NUM_STEPS_PER_ENV, "weight": -0.15},
             ],
         },
     )
