@@ -106,34 +106,38 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     assert isinstance(joint_pos_action, JointPositionActionCfg)
     joint_pos_action.scale = 0.5
 
-    # --- Commands (root_body == IMU frame: +Y forward, -Y backward, +X pinky, -X thumb, +/-Z turn) ---
-    # Start with only 2% standing envs (microduck_rl recipe) so walking is discovered first.
+    # --- Commands (Differential Drive on root_body == IMU frame: vx=0, +Y forward, +/-Z turn, Curve) ---
+    # Training starts at Stage 1 (+Y 85% / Stand 15%) and expands via diff_drive_commands curriculum.
+    # Play mode defaults to full Stage 3 Differential Drive mix.
     cfg.commands["twist"] = td_mdp.AxisAlignedVelocityCommandCfg(
         entity_name="robot",
-        resampling_time_range=(4.0, 7.0),
-        rel_standing_envs=0.02,
+        resampling_time_range=(5.0, 9.0) if play else (8.0, 12.0),
+        rel_standing_envs=0.0,
         rel_heading_envs=0.0,
         rel_forward_envs=0.0,
         heading_command=False,
         debug_vis=True,
-        forward_prob=0.35,
-        backward_prob=0.15,
-        crab_pos_prob=0.15,
-        crab_neg_prob=0.15,
-        turn_pos_prob=0.09,
-        turn_neg_prob=0.09,
+        forward_prob=0.30 if play else 0.85,
+        backward_prob=0.0,
+        crab_pos_prob=0.0,
+        crab_neg_prob=0.0,
+        turn_pos_prob=0.15 if play else 0.0,
+        turn_neg_prob=0.15 if play else 0.0,
+        curve_prob=0.30 if play else 0.0,
         turn_prob=0.0,
-        forward_speed_range=(0.05, 0.25),
-        backward_speed_range=(0.04, 0.15),
-        crab_pos_speed_range=(0.04, 0.15),
-        crab_neg_speed_range=(0.04, 0.15),
-        turn_pos_speed_range=(0.35, 0.80),
+        forward_speed_range=(0.05, 0.18),
+        backward_speed_range=(0.0, 0.0),
+        crab_pos_speed_range=(0.0, 0.0),
+        crab_neg_speed_range=(0.0, 0.0),
+        turn_pos_speed_range=(0.30, 0.70),
         turn_neg_speed_range=(0.20, 0.50),
-        turn_speed_range=(0.40, 1.00),
+        curve_speed_range=(0.05, 0.14),
+        curve_yaw_range=(0.20, 0.45),
+        turn_speed_range=(0.30, 0.70),
         ranges=td_mdp.AxisAlignedVelocityCommandCfg.Ranges(
-            lin_vel_x=(-0.15, 0.15),
-            lin_vel_y=(-0.15, 0.25),
-            ang_vel_z=(-1.0, 1.0),
+            lin_vel_x=(0.0, 0.0),
+            lin_vel_y=(0.0, 0.18),
+            ang_vel_z=(-0.70, 0.70),
         ),
     )
 
@@ -365,7 +369,7 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     )
     cfg.rewards["yaw_drift"] = RewardTermCfg(
         func=td_mdp.yaw_drift_penalty,
-        weight=-0.6,
+        weight=-1.0,
         params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
     )
     cfg.rewards["self_collision"] = RewardTermCfg(
@@ -459,6 +463,60 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
                 {"step": 400 * NUM_STEPS_PER_ENV, "weight": -0.02},
                 {"step": 800 * NUM_STEPS_PER_ENV, "weight": -0.08},
                 {"step": 1200 * NUM_STEPS_PER_ENV, "weight": -0.20},
+            ],
+        },
+    )
+    cfg.curriculum["diff_drive_commands"] = CurriculumTermCfg(
+        func=td_mdp.diff_drive_command_curriculum,
+        params={
+            "command_name": "twist",
+            "stages": [
+                {
+                    "step": 0,
+                    "forward_prob": 0.85,
+                    "turn_pos_prob": 0.0,
+                    "turn_neg_prob": 0.0,
+                    "curve_prob": 0.0,
+                    "resampling_time_range": (8.0, 12.0),
+                },
+                {
+                    "step": 600 * NUM_STEPS_PER_ENV,
+                    "forward_prob": 0.45,
+                    "turn_pos_prob": 0.20,
+                    "turn_neg_prob": 0.20,
+                    "curve_prob": 0.0,
+                    "resampling_time_range": (8.0, 12.0),
+                },
+                {
+                    "step": 1300 * NUM_STEPS_PER_ENV,
+                    "forward_prob": 0.30,
+                    "turn_pos_prob": 0.15,
+                    "turn_neg_prob": 0.15,
+                    "curve_prob": 0.30,
+                    "resampling_time_range": (5.0, 9.0),
+                },
+            ],
+        },
+    )
+    cfg.curriculum["ref_gait_decay"] = CurriculumTermCfg(
+        func=td_mdp.reward_weight,
+        params={
+            "reward_name": "ref_gait_tracking",
+            "weight_stages": [
+                {"step": 0, "weight": 3.0},
+                {"step": 600 * NUM_STEPS_PER_ENV, "weight": 1.8},
+                {"step": 1300 * NUM_STEPS_PER_ENV, "weight": 1.05},
+            ],
+        },
+    )
+    cfg.curriculum["ref_thumb_decay"] = CurriculumTermCfg(
+        func=td_mdp.reward_weight,
+        params={
+            "reward_name": "ref_thumb_tracking",
+            "weight_stages": [
+                {"step": 0, "weight": 6.0},
+                {"step": 600 * NUM_STEPS_PER_ENV, "weight": 3.6},
+                {"step": 1300 * NUM_STEPS_PER_ENV, "weight": 2.1},
             ],
         },
     )

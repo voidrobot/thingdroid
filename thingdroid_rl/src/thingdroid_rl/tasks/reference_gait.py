@@ -68,6 +68,7 @@ def _solve_5finger_wave_ik(
     num_phases: int = 64,
     stride_x: float = 0.0,
     stride_y: float = 0.024,
+    yaw_stride_rad: float = 0.0,
     lift_height: float = 0.025,
     duty_factor: float = DEFAULT_WAVE_DUTY,
     phase_offsets: tuple[float, ...] = DEFAULT_WAVE_OFFSETS,
@@ -164,6 +165,14 @@ def _solve_5finger_wave_ik(
                     shift_xy[1] += weight_shift_xy[1] * scale * w_sin * away_dirs[f, 1]
                 targets[f, 0] += stride_x * frac
                 targets[f, 1] += stride_y * frac
+                if abs(yaw_stride_rad) > 1e-6:
+                    # Stance sweeps opposite to desired body yaw (+Z CCW body => -dtheta CW foot push)
+                    theta = yaw_stride_rad * frac
+                    rx = targets[f, 0] - tip_centroid_xy[0]
+                    ry = targets[f, 1] - tip_centroid_xy[1]
+                    c_th, s_th = math.cos(theta), math.sin(theta)
+                    targets[f, 0] = tip_centroid_xy[0] + rx * c_th - ry * s_th
+                    targets[f, 1] = tip_centroid_xy[1] + rx * s_th + ry * c_th
                 targets[f, 2] += dz
 
             cur_root_pos = base_pos_nom.copy()
@@ -248,6 +257,27 @@ def get_forward_reference_gait(
         num_phases=num_phases,
         stride_x=0.0,
         stride_y=stride_y,
+        yaw_stride_rad=0.0,
+        lift_height=lift_height,
+        duty_factor=duty_factor,
+        phase_offsets=phase_offsets,
+    )
+
+
+@lru_cache(maxsize=8)
+def get_turn_reference_gait(
+    yaw_stride_rad: float = 0.24,
+    num_phases: int = 64,
+    lift_height: float = 0.025,
+    duty_factor: float = DEFAULT_WAVE_DUTY,
+    phase_offsets: tuple[float, ...] = DEFAULT_WAVE_OFFSETS,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, ReferenceGaitMetrics]:
+    """Cached CoM-balanced in-place yaw turn (+Z if yaw_stride_rad > 0, -Z if < 0) trajectory."""
+    return _solve_5finger_wave_ik(
+        num_phases=num_phases,
+        stride_x=0.0,
+        stride_y=0.0,
+        yaw_stride_rad=yaw_stride_rad,
         lift_height=lift_height,
         duty_factor=duty_factor,
         phase_offsets=phase_offsets,

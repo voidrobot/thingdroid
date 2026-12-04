@@ -10,7 +10,12 @@ import mujoco.viewer
 import numpy as np
 
 from thingdroid_rl.robot.thingdroid_constants import FINGER_TIP_SITES, THINGDROID_RIGHT_XML
-from thingdroid_rl.tasks.reference_gait import get_forward_reference_gait
+from thingdroid_rl.tasks.reference_gait import get_forward_reference_gait, get_turn_reference_gait
+
+
+def _yaw_from_quat(q: np.ndarray) -> float:
+    w, x, y, z = q
+    return float(np.arctan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)))
 
 
 def _run_open_loop_physics_check(
@@ -38,6 +43,8 @@ def _run_open_loop_physics_check(
     mujoco.mj_forward(m, d)
 
     start_xy = d.qpos[:2].copy()
+    prev_yaw = _yaw_from_quat(d.qpos[3:7])
+    cum_yaw = 0.0
     num_phases = q_traj.shape[0]
     steps = int(duration_s / 0.02)
     z_min = 999.0
@@ -56,6 +63,9 @@ def _run_open_loop_physics_check(
         for _ in range(4):
             mujoco.mj_step(m, d)
         z_min = min(z_min, float(d.qpos[2]))
+        cur_yaw = _yaw_from_quat(d.qpos[3:7])
+        cum_yaw += float(np.arctan2(np.sin(cur_yaw - prev_yaw), np.cos(cur_yaw - prev_yaw)))
+        prev_yaw = cur_yaw
         for bid in knk_ids:
             knk_min = min(knk_min, float(d.xpos[bid, 2]))
         if step >= 25:
@@ -71,6 +81,7 @@ def _run_open_loop_physics_check(
         "duration_s": duration_s,
         "disp_x_m": round(float(disp_xy[0]), 4),
         "disp_y_m": round(float(disp_xy[1]), 4),
+        "yaw_rad": round(cum_yaw, 3),
         "base_z_min_m": round(z_min, 4),
         "knuckle_z_min_m": round(knk_min, 4),
         "min_up_z": round(min_up_z, 3),
@@ -81,9 +92,11 @@ def _run_open_loop_physics_check(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Preview ThingDroid 5-finger kinematic reference gait.")
+    parser.add_argument("--gait", choices=("forward", "turn_pos", "turn_neg"), default="forward")
     parser.add_argument("--freq", type=float, default=1.0, help="Gait cycle frequency (Hz).")
     parser.add_argument("--stride", type=float, default=0.024, help="Forward stride length (m).")
-    parser.add_argument("--lift", type=float, default=0.022, help="Swing tip lift height (m).")
+    parser.add_argument("--yaw-stride", type=float, default=0.24, help="Yaw turn stride magnitude (rad).")
+    parser.add_argument("--lift", type=float, default=0.025, help="Swing tip lift height (m).")
     parser.add_argument(
         "--mode",
         choices=("kinematic", "physics"),
@@ -93,9 +106,18 @@ def main() -> None:
     parser.add_argument("--headless-check", action="store_true", help="Print kinematic + 5s physics metrics and exit.")
     args = parser.parse_args()
 
-    q_traj, init_pos, init_quat, metrics = get_forward_reference_gait(
-        stride_y=args.stride, lift_height=args.lift
-    )
+    if args.gait == "forward":
+        q_traj, init_pos, init_quat, metrics = get_forward_reference_gait(
+            stride_y=args.stride, lift_height=args.lift
+        )
+    elif args.gait == "turn_pos":
+        q_traj, init_pos, init_quat, metrics = get_turn_reference_gait(
+            yaw_stride_rad=abs(args.yaw_stride), lift_height=args.lift
+        )
+    else:
+        q_traj, init_pos, init_quat, metrics = get_turn_reference_gait(
+            yaw_stride_rad=-abs(args.yaw_stride), lift_height=args.lift
+        )
     print(f"Kinematic metrics: {metrics}")
 
     scene_xml = THINGDROID_RIGHT_XML.parent / "scene.xml"

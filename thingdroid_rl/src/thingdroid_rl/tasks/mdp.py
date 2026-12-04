@@ -29,6 +29,7 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
     - Crab -X (-X, thumb lateral direction): `crab_neg_prob`
     - Turn +Z (+Z CCW yaw rotation): `turn_pos_prob`
     - Turn -Z (-Z CW yaw rotation): `turn_neg_prob`
+    - Curve (+Y forward + +/-Z steering): `curve_prob`
     - Turn +/-Z (50/50 random sign yaw rotation, legacy): `turn_prob`
     - Standing ([0, 0, 0]): remaining probability (`1 - sum`)
     """
@@ -54,7 +55,8 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
         p_cneg = p_cpos + self.cfg.crab_neg_prob
         p_tpos = p_cneg + self.cfg.turn_pos_prob
         p_tneg = p_tpos + self.cfg.turn_neg_prob
-        p_turn = p_tneg + self.cfg.turn_prob
+        p_curve = p_tneg + self.cfg.curve_prob
+        p_turn = p_curve + self.cfg.turn_prob
 
         # 1. Pure forward (+Y, middle-finger direction)
         fwd_mask = u < p_fwd
@@ -98,8 +100,23 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
             lo, hi = self.cfg.turn_neg_speed_range
             self.vel_command_b[ids, 2] = -torch.empty(len(ids), device=dev).uniform_(lo, hi)
 
-        # 7. Pure turn-in-place (+/-Z random sign yaw, legacy)
-        turn_mask = (u >= p_tneg) & (u < p_turn)
+        # 7. Differential-drive curve (+Y forward + +/-Z steering)
+        curve_mask = (u >= p_tneg) & (u < p_curve)
+        if curve_mask.any():
+            ids = env_ids[curve_mask]
+            v_lo, v_hi = self.cfg.curve_speed_range
+            w_lo, w_hi = self.cfg.curve_yaw_range
+            self.vel_command_b[ids, 1] = torch.empty(len(ids), device=dev).uniform_(v_lo, v_hi)
+            w_mag = torch.empty(len(ids), device=dev).uniform_(w_lo, w_hi)
+            sign = torch.where(
+                torch.rand(len(ids), device=dev) < 0.5,
+                torch.ones(len(ids), device=dev),
+                -torch.ones(len(ids), device=dev),
+            )
+            self.vel_command_b[ids, 2] = sign * w_mag
+
+        # 8. Pure turn-in-place (+/-Z random sign yaw, legacy)
+        turn_mask = (u >= p_curve) & (u < p_turn)
         if turn_mask.any():
             ids = env_ids[turn_mask]
             lo, hi = self.cfg.turn_speed_range
@@ -129,13 +146,16 @@ class AxisAlignedVelocityCommandCfg(UniformVelocityCommandCfg):
     crab_neg_prob: float = 0.15
     turn_pos_prob: float = 0.09
     turn_neg_prob: float = 0.09
+    curve_prob: float = 0.0
     turn_prob: float = 0.0
-    forward_speed_range: tuple[float, float] = (0.05, 0.25)
+    forward_speed_range: tuple[float, float] = (0.05, 0.20)
     backward_speed_range: tuple[float, float] = (0.04, 0.15)
     crab_pos_speed_range: tuple[float, float] = (0.04, 0.15)
     crab_neg_speed_range: tuple[float, float] = (0.04, 0.15)
-    turn_pos_speed_range: tuple[float, float] = (0.35, 0.80)
+    turn_pos_speed_range: tuple[float, float] = (0.30, 0.70)
     turn_neg_speed_range: tuple[float, float] = (0.20, 0.50)
+    curve_speed_range: tuple[float, float] = (0.05, 0.14)
+    curve_yaw_range: tuple[float, float] = (0.20, 0.45)
     turn_speed_range: tuple[float, float] = (0.40, 1.00)
 
     def __post_init__(self) -> None:
@@ -147,6 +167,7 @@ class AxisAlignedVelocityCommandCfg(UniformVelocityCommandCfg):
             self.crab_neg_prob,
             self.turn_pos_prob,
             self.turn_neg_prob,
+            self.curve_prob,
             self.turn_prob,
         )
         if any(p < 0.0 for p in probs):
@@ -439,45 +460,109 @@ def gait_swing_height(
     return (track * is_swing.float()).mean(dim=1) * active.float()
 
 
-_REF_TRAJ_CACHE: dict[tuple[str, float, float], torch.Tensor] = {}
+_REF_TRAJ_CACHE: dict[tuple[str, float, float, float], tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+
+
+def _interp_table(table: torch.Tensor, i0: torch.Tensor, i1: torch.Tensor, alpha: torch.Tensor) -> torch.Tensor:
+    return (1.0 - alpha) * table[i0] + alpha * table[i1]
 
 
 def ref_gait_tracking(
     env: ManagerBasedRlEnv,
     command_name: str = "twist",
     frequency: float = 1.2,
-    stride_y: float = 0.026,
-    lift_height: float = 0.026,
+    stride_y: float = 0.024,
+    yaw_stride_rad: float = 0.24,
+    lift_height: float = 0.025,
     std: float = 0.28,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot", joint_names=(r"^joint.*",)),
 ) -> torch.Tensor:
-    """DeepMimic-style joint reference tracking reward for the 5-finger wave gait."""
-    from thingdroid_rl.tasks.reference_gait import get_forward_reference_gait
+    """Command-conditioned DeepMimic joint reference tracking for Differential Drive (+Y, +Z, -Z, Curve)."""
+    from thingdroid_rl.tasks.reference_gait import (
+        get_forward_reference_gait,
+        get_turn_reference_gait,
+    )
 
     asset = env.scene[asset_cfg.name]
-    cache_key = (str(env.device), stride_y, lift_height)
-    q_table = _REF_TRAJ_CACHE.get(cache_key)
-    if q_table is None:
-        q_np, _, _, _ = get_forward_reference_gait(stride_y=stride_y, lift_height=lift_height)
-        q_table = torch.as_tensor(q_np, device=env.device, dtype=torch.float32)
-        _REF_TRAJ_CACHE[cache_key] = q_table
+    cache_key = (str(env.device), stride_y, yaw_stride_rad, lift_height)
+    tables = _REF_TRAJ_CACHE.get(cache_key)
+    if tables is None:
+        q_fwd_np, _, _, _ = get_forward_reference_gait(stride_y=stride_y, lift_height=lift_height)
+        q_tpos_np, _, _, _ = get_turn_reference_gait(yaw_stride_rad=abs(yaw_stride_rad), lift_height=lift_height)
+        q_tneg_np, _, _, _ = get_turn_reference_gait(yaw_stride_rad=-abs(yaw_stride_rad), lift_height=lift_height)
+        tables = (
+            torch.as_tensor(q_fwd_np, device=env.device, dtype=torch.float32),
+            torch.as_tensor(q_tpos_np, device=env.device, dtype=torch.float32),
+            torch.as_tensor(q_tneg_np, device=env.device, dtype=torch.float32),
+        )
+        _REF_TRAJ_CACHE[cache_key] = tables
 
-    num_phases = q_table.shape[0]
+    q_fwd_tbl, q_tpos_tbl, q_tneg_tbl = tables
+    num_phases = q_fwd_tbl.shape[0]
     phi = _gait_phase(env, frequency=frequency)
     fidx = phi * num_phases
     i0 = torch.floor(fidx).long() % num_phases
     i1 = (i0 + 1) % num_phases
     alpha = (fidx - torch.floor(fidx)).unsqueeze(-1)
-    q_ref = (1.0 - alpha) * q_table[i0] + alpha * q_table[i1]
-    q_ref = q_ref[:, asset_cfg.joint_ids]
+
+    q_fwd = _interp_table(q_fwd_tbl, i0, i1, alpha)[:, asset_cfg.joint_ids]
+    q_tpos = _interp_table(q_tpos_tbl, i0, i1, alpha)[:, asset_cfg.joint_ids]
+    q_tneg = _interp_table(q_tneg_tbl, i0, i1, alpha)[:, asset_cfg.joint_ids]
 
     q_cur = asset.data.joint_pos[:, asset_cfg.joint_ids]
     q_home = asset.data.default_joint_pos[:, asset_cfg.joint_ids]
     cmd = env.command_manager.get_command(command_name)
-    fwd_active = (cmd[:, 1] > 0.02) & (torch.abs(cmd[:, 0]) < 0.02) & (torch.abs(cmd[:, 2]) < 0.05)
-    target = torch.where(fwd_active.unsqueeze(-1), q_ref, q_home)
+    has_fwd = cmd[:, 1] > 0.02
+    has_pos_z = cmd[:, 2] >= 0.10
+    has_neg_z = cmd[:, 2] <= -0.10
+
+    target = q_home
+    # Pure forward (+Y)
+    pure_fwd = has_fwd & (~has_pos_z) & (~has_neg_z)
+    target = torch.where(pure_fwd.unsqueeze(-1), q_fwd, target)
+    # Pure turn +Z / -Z
+    pure_tpos = (~has_fwd) & has_pos_z
+    pure_tneg = (~has_fwd) & has_neg_z
+    target = torch.where(pure_tpos.unsqueeze(-1), q_tpos, target)
+    target = torch.where(pure_tneg.unsqueeze(-1), q_tneg, target)
+    # Curve (+Y with +Z or -Z steering): 60% forward + 40% turn blend
+    curve_pos = has_fwd & has_pos_z
+    curve_neg = has_fwd & has_neg_z
+    target = torch.where(curve_pos.unsqueeze(-1), 0.6 * q_fwd + 0.4 * q_tpos, target)
+    target = torch.where(curve_neg.unsqueeze(-1), 0.6 * q_fwd + 0.4 * q_tneg, target)
+
     mse = torch.mean(torch.square(q_cur - target), dim=1)
     return torch.exp(-mse / (std * std))
+
+
+def diff_drive_command_curriculum(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    command_name: str = "twist",
+    stages: list[dict[str, Any]] | None = None,
+) -> torch.Tensor:
+    """Update Differential Drive command probabilities & resampling interval by step stage."""
+    del env_ids
+    if not stages:
+        return torch.tensor(0.0, device=env.device)
+    cmd_term = env.command_manager.get_term(command_name)
+    assert isinstance(cmd_term, AxisAlignedVelocityCommand)
+    active_idx = 0
+    for idx, stage in enumerate(stages):
+        if env.common_step_counter >= int(stage["step"]):
+            active_idx = idx
+    st = stages[active_idx]
+    cmd_term.cfg.forward_prob = float(st["forward_prob"])
+    cmd_term.cfg.backward_prob = 0.0
+    cmd_term.cfg.crab_pos_prob = 0.0
+    cmd_term.cfg.crab_neg_prob = 0.0
+    cmd_term.cfg.turn_pos_prob = float(st["turn_pos_prob"])
+    cmd_term.cfg.turn_neg_prob = float(st["turn_neg_prob"])
+    cmd_term.cfg.curve_prob = float(st["curve_prob"])
+    cmd_term.cfg.turn_prob = 0.0
+    if "resampling_time_range" in st:
+        cmd_term.cfg.resampling_time_range = tuple(st["resampling_time_range"])
+    return torch.tensor(float(active_idx + 1), device=env.device)
 
 
 # ---------------------------------------------------------------------------
