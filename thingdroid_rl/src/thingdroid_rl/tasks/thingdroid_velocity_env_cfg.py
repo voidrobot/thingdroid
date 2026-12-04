@@ -106,25 +106,29 @@ def make_thingdroid_velocity_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
     assert isinstance(joint_pos_action, JointPositionActionCfg)
     joint_pos_action.scale = 0.5
 
-    # --- Commands (root_body == IMU frame: +Y forward/middle, +/-X crab-walk, +/-Z turn) ---
+    # --- Commands (root_body == IMU frame: +Y forward, -Y backward, +X pinky, -X thumb, +/-Z turn) ---
     # Start with only 2% standing envs (microduck_rl recipe) so walking is discovered first.
     cfg.commands["twist"] = td_mdp.AxisAlignedVelocityCommandCfg(
         entity_name="robot",
-        resampling_time_range=(3.0, 6.0),
+        resampling_time_range=(4.0, 7.0),
         rel_standing_envs=0.02,
         rel_heading_envs=0.0,
         rel_forward_envs=0.0,
         heading_command=False,
         debug_vis=True,
-        forward_prob=0.45,
-        crab_prob=0.33,
-        turn_prob=0.20,
+        forward_prob=0.35,
+        backward_prob=0.15,
+        crab_pos_prob=0.15,
+        crab_neg_prob=0.15,
+        turn_prob=0.18,
         forward_speed_range=(0.05, 0.25),
-        crab_speed_range=(0.04, 0.15),
+        backward_speed_range=(0.04, 0.15),
+        crab_pos_speed_range=(0.04, 0.15),
+        crab_neg_speed_range=(0.04, 0.15),
         turn_speed_range=(0.40, 1.00),
         ranges=td_mdp.AxisAlignedVelocityCommandCfg.Ranges(
             lin_vel_x=(-0.15, 0.15),
-            lin_vel_y=(0.0, 0.25),
+            lin_vel_y=(-0.15, 0.25),
             ang_vel_z=(-1.0, 1.0),
         ),
     )

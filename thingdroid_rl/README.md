@@ -39,7 +39,7 @@ uv sync
    - 임시 BAM 프로파일(`xc330_provisional`: `xl330` 마찰·`armature` + `XC330-T288-T`의 `kt`/`R`/`vin` 보정) 연동
    - 평지 보행(`Mjlab-Velocity-Flat-ThingDroid`) 학습, 관측 정규화기 내장 ONNX 추출, CPU MuJoCo 리허설 검증
 2. **Stage 2 — 실측 BAM 파라미터 적용 및 Sim2Real 배포**:
-   - 중지 `joint21` 다중 부하 SysID로 실측·피팅한 `xc330_t288_t.json` 파라미터 적용
+   - Rhoban BAM 공식 진자 벤치 실측으로 피팅한 `xc330_t288_t.json` 파라미터 적용 및 실기 UDP 지연 검증
    - 험지(`Mjlab-Velocity-Rough-ThingDroid`) 및 도메인 무작위화 고도화
    - `ah_v6_core` 기반 실기 배포 런타임(`../thingdroid/`) 연동
 

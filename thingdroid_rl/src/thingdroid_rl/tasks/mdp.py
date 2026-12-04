@@ -22,10 +22,12 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
     """Axis-aligned velocity command sampler for 5-finger gait bootstrapping.
 
     Uses `root_body` (real BNO055 IMU frame: +X=pinky, +Y=middle/forward, +Z=up):
-    - Forward (+Y, middle-finger direction): `forward_prob` (default 40%)
-    - Crab-walk (+/-X, thumb/pinky lateral direction): `crab_prob` (default 30%)
-    - Turn-in-place (+/-Z yaw rotation): `turn_prob` (default 20%)
-    - Standing ([0, 0, 0]): remaining probability (default 10%)
+    - Forward (+Y, middle-finger direction): `forward_prob`
+    - Backward (-Y, wrist direction): `backward_prob`
+    - Crab +X (+X, pinky lateral direction): `crab_pos_prob`
+    - Crab -X (-X, thumb lateral direction): `crab_neg_prob`
+    - Turn-in-place (+/-Z yaw rotation): `turn_prob`
+    - Standing ([0, 0, 0]): remaining probability (`1 - sum`)
     """
 
     cfg: AxisAlignedVelocityCommandCfg
@@ -44,8 +46,10 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
         self.is_standing_env[env_ids] = False
 
         p_fwd = self.cfg.forward_prob
-        p_crab = p_fwd + self.cfg.crab_prob
-        p_turn = p_crab + self.cfg.turn_prob
+        p_bwd = p_fwd + self.cfg.backward_prob
+        p_cpos = p_bwd + self.cfg.crab_pos_prob
+        p_cneg = p_cpos + self.cfg.crab_neg_prob
+        p_turn = p_cneg + self.cfg.turn_prob
 
         # 1. Pure forward (+Y, middle-finger direction)
         fwd_mask = u < p_fwd
@@ -54,21 +58,29 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
             lo, hi = self.cfg.forward_speed_range
             self.vel_command_b[ids, 1] = torch.empty(len(ids), device=dev).uniform_(lo, hi)
 
-        # 2. Pure crab-walk (+/-X, thumb/pinky lateral direction)
-        crab_mask = (u >= p_fwd) & (u < p_crab)
-        if crab_mask.any():
-            ids = env_ids[crab_mask]
-            lo, hi = self.cfg.crab_speed_range
-            mag = torch.empty(len(ids), device=dev).uniform_(lo, hi)
-            sign = torch.where(
-                torch.rand(len(ids), device=dev) < 0.5,
-                torch.ones(len(ids), device=dev),
-                -torch.ones(len(ids), device=dev),
-            )
-            self.vel_command_b[ids, 0] = sign * mag
+        # 2. Pure backward (-Y, wrist direction)
+        bwd_mask = (u >= p_fwd) & (u < p_bwd)
+        if bwd_mask.any():
+            ids = env_ids[bwd_mask]
+            lo, hi = self.cfg.backward_speed_range
+            self.vel_command_b[ids, 1] = -torch.empty(len(ids), device=dev).uniform_(lo, hi)
 
-        # 3. Pure turn-in-place (+/-Z yaw)
-        turn_mask = (u >= p_crab) & (u < p_turn)
+        # 3. Pure crab +X (pinky lateral direction)
+        cpos_mask = (u >= p_bwd) & (u < p_cpos)
+        if cpos_mask.any():
+            ids = env_ids[cpos_mask]
+            lo, hi = self.cfg.crab_pos_speed_range
+            self.vel_command_b[ids, 0] = torch.empty(len(ids), device=dev).uniform_(lo, hi)
+
+        # 4. Pure crab -X (thumb lateral direction)
+        cneg_mask = (u >= p_cpos) & (u < p_cneg)
+        if cneg_mask.any():
+            ids = env_ids[cneg_mask]
+            lo, hi = self.cfg.crab_neg_speed_range
+            self.vel_command_b[ids, 0] = -torch.empty(len(ids), device=dev).uniform_(lo, hi)
+
+        # 5. Pure turn-in-place (+/-Z yaw)
+        turn_mask = (u >= p_cneg) & (u < p_turn)
         if turn_mask.any():
             ids = env_ids[turn_mask]
             lo, hi = self.cfg.turn_speed_range
@@ -80,7 +92,7 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
             )
             self.vel_command_b[ids, 2] = sign * mag
 
-        # 4. Standing ([0, 0, 0])
+        # 6. Standing ([0, 0, 0])
         stand_mask = u >= p_turn
         if stand_mask.any():
             self.is_standing_env[env_ids[stand_mask]] = True
@@ -92,12 +104,30 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
 class AxisAlignedVelocityCommandCfg(UniformVelocityCommandCfg):
     """Configuration for `AxisAlignedVelocityCommand`."""
 
-    forward_prob: float = 0.40
-    crab_prob: float = 0.30
-    turn_prob: float = 0.20
+    forward_prob: float = 0.35
+    backward_prob: float = 0.15
+    crab_pos_prob: float = 0.15
+    crab_neg_prob: float = 0.15
+    turn_prob: float = 0.18
     forward_speed_range: tuple[float, float] = (0.05, 0.25)
-    crab_speed_range: tuple[float, float] = (0.04, 0.15)
+    backward_speed_range: tuple[float, float] = (0.04, 0.15)
+    crab_pos_speed_range: tuple[float, float] = (0.04, 0.15)
+    crab_neg_speed_range: tuple[float, float] = (0.04, 0.15)
     turn_speed_range: tuple[float, float] = (0.40, 1.00)
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        probs = (
+            self.forward_prob,
+            self.backward_prob,
+            self.crab_pos_prob,
+            self.crab_neg_prob,
+            self.turn_prob,
+        )
+        if any(p < 0.0 for p in probs):
+            raise ValueError(f"Direction probabilities must be non-negative: {probs}")
+        if sum(probs) > 1.0 + 1e-6:
+            raise ValueError(f"Sum of direction probabilities exceeds 1.0: {sum(probs):.4f}")
 
     def build(self, env: ManagerBasedRlEnv) -> AxisAlignedVelocityCommand:
         return AxisAlignedVelocityCommand(self, env)
