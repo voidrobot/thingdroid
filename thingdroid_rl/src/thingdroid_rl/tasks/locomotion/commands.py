@@ -56,8 +56,8 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
             (self.cfg.turn_neg_prob, 2, -1.0, self.cfg.turn_neg_speed_range),
         )
 
-        # Build categorical probability vector: 6 single-axis + curve + standing
-        probs_list = [m[0] for m in single_axis_modes] + [self.cfg.curve_prob]
+        # Build categorical probability vector: 6 single-axis + curve + omni + standing
+        probs_list = [m[0] for m in single_axis_modes] + [self.cfg.curve_prob, self.cfg.omni_prob]
         stand_prob = max(0.0, 1.0 - sum(probs_list))
         probs = torch.tensor(probs_list + [stand_prob], device=dev, dtype=torch.float32)
         mode_idx = torch.multinomial(probs, num_samples=n, replacement=True)
@@ -79,7 +79,18 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
                 len(ids), w_lo, w_hi, dev
             )
 
-        stand_mask = mode_idx == (curve_idx + 1)
+        omni_idx = curve_idx + 1
+        omni_mask = mode_idx == omni_idx
+        if omni_mask.any():
+            ids = env_ids[omni_mask]
+            vx_lo, vx_hi = self.cfg.omni_lin_x_range
+            vy_lo, vy_hi = self.cfg.omni_lin_y_range
+            wz_lo, wz_hi = self.cfg.omni_yaw_range
+            self.vel_command_b[ids, 0] = _sample_uniform(len(ids), vx_lo, vx_hi, dev)
+            self.vel_command_b[ids, 1] = _sample_uniform(len(ids), vy_lo, vy_hi, dev)
+            self.vel_command_b[ids, 2] = _sample_uniform(len(ids), wz_lo, wz_hi, dev)
+
+        stand_mask = mode_idx == (omni_idx + 1)
         if stand_mask.any():
             self.is_standing_env[env_ids[stand_mask]] = True
 
@@ -97,6 +108,7 @@ class AxisAlignedVelocityCommandCfg(UniformVelocityCommandCfg):
     turn_pos_prob: float = 0.09
     turn_neg_prob: float = 0.09
     curve_prob: float = 0.0
+    omni_prob: float = 0.0
     forward_speed_range: tuple[float, float] = (0.05, 0.20)
     backward_speed_range: tuple[float, float] = (0.04, 0.15)
     crab_pos_speed_range: tuple[float, float] = (0.04, 0.15)
@@ -105,6 +117,9 @@ class AxisAlignedVelocityCommandCfg(UniformVelocityCommandCfg):
     turn_neg_speed_range: tuple[float, float] = (0.20, 0.50)
     curve_speed_range: tuple[float, float] = (0.05, 0.14)
     curve_yaw_range: tuple[float, float] = (0.20, 0.45)
+    omni_lin_x_range: tuple[float, float] = (-0.12, 0.12)
+    omni_lin_y_range: tuple[float, float] = (-0.12, 0.12)
+    omni_yaw_range: tuple[float, float] = (-0.45, 0.45)
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -116,6 +131,7 @@ class AxisAlignedVelocityCommandCfg(UniformVelocityCommandCfg):
             self.turn_pos_prob,
             self.turn_neg_prob,
             self.curve_prob,
+            self.omni_prob,
         )
         if any(p < 0.0 for p in probs):
             raise ValueError(f"Direction probabilities must be non-negative: {probs}")

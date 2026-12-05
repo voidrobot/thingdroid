@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 
 HERMIT_CRAB_TASK_ID = "Mjlab-Locomotion-HermitCrab-ThingDroid"
+SPIDER_TASK_ID = "Mjlab-Locomotion-Spider-ThingDroid"
+CRAB_TASK_ID = "Mjlab-Locomotion-Crab-ThingDroid"
 RECOVERY_TASK_ID = "Mjlab-Recovery-Flat-ThingDroid"
 
 _TASKS_REGISTERED = False
@@ -22,9 +24,17 @@ def register_thingdroid_tasks() -> None:
         WarmStartOnPolicyRunner,
         WarmStartVelocityOnPolicyRunner,
     )
+    from thingdroid_rl.tasks.locomotion.crab.env_cfg import (
+        CrabRlCfg,
+        make_crab_env_cfg,
+    )
     from thingdroid_rl.tasks.locomotion.hermit_crab.env_cfg import (
         HermitCrabRlCfg,
         make_hermit_crab_env_cfg,
+    )
+    from thingdroid_rl.tasks.locomotion.spider.env_cfg import (
+        SpiderRlCfg,
+        make_spider_env_cfg,
     )
     from thingdroid_rl.tasks.recovery.env_cfg import (
         ThingDroidRecoveryRlCfg,
@@ -38,6 +48,22 @@ def register_thingdroid_tasks() -> None:
             env_cfg=make_hermit_crab_env_cfg(play=False),
             play_env_cfg=make_hermit_crab_env_cfg(play=True),
             rl_cfg=HermitCrabRlCfg,
+            runner_cls=WarmStartVelocityOnPolicyRunner,
+        )
+    if SPIDER_TASK_ID not in existing:
+        register_mjlab_task(
+            task_id=SPIDER_TASK_ID,
+            env_cfg=make_spider_env_cfg(play=False),
+            play_env_cfg=make_spider_env_cfg(play=True),
+            rl_cfg=SpiderRlCfg,
+            runner_cls=WarmStartVelocityOnPolicyRunner,
+        )
+    if CRAB_TASK_ID not in existing:
+        register_mjlab_task(
+            task_id=CRAB_TASK_ID,
+            env_cfg=make_crab_env_cfg(play=False),
+            play_env_cfg=make_crab_env_cfg(play=True),
+            rl_cfg=CrabRlCfg,
             runner_cls=WarmStartVelocityOnPolicyRunner,
         )
     if RECOVERY_TASK_ID not in existing:

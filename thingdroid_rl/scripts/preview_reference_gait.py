@@ -9,11 +9,13 @@ import mujoco
 import numpy as np
 
 from thingdroid_rl.robot import FINGER_TIP_RADIUS_M, FINGER_TIP_SITES, THINGDROID_SCENE_XML
+from thingdroid_rl.tasks.locomotion.crab import get_crab_reference_gait
 from thingdroid_rl.tasks.locomotion.hermit_crab.env_cfg import HERMIT_CRAB_GAIT_FREQ
 from thingdroid_rl.tasks.locomotion.hermit_crab.reference_gait import (
     get_forward_reference_gait,
     get_turn_reference_gait,
 )
+from thingdroid_rl.tasks.locomotion.spider import get_spider_reference_gait
 
 CONTROL_DT = 0.02  # 50 Hz policy control rate
 SIM_DT = 0.005  # Matches ManagerBasedRlEnvCfg sim.mujoco.timestep
@@ -119,11 +121,16 @@ def _run_open_loop_physics_check(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Preview ThingDroid hermit-crab reference gait.")
-    parser.add_argument("--gait", choices=("forward", "turn_pos", "turn_neg"), default="forward")
+    parser = argparse.ArgumentParser(description="Preview ThingDroid 5-finger reference gait.")
+    parser.add_argument("--pattern", choices=("hermit_crab", "spider", "crab"), default="hermit_crab")
+    parser.add_argument(
+        "--gait",
+        choices=("forward", "backward", "crab_pos", "crab_neg", "turn_pos", "turn_neg"),
+        default="forward",
+    )
     parser.add_argument("--freq", type=float, default=HERMIT_CRAB_GAIT_FREQ, help="Gait cycle frequency (Hz).")
-    parser.add_argument("--stride", type=float, default=0.024, help="Forward stride length (m).")
-    parser.add_argument("--yaw-stride", type=float, default=0.24, help="Yaw turn stride magnitude (rad).")
+    parser.add_argument("--stride", type=float, default=0.028, help="Linear stride length (m).")
+    parser.add_argument("--yaw-stride", type=float, default=0.28, help="Yaw turn stride magnitude (rad).")
     parser.add_argument("--lift", type=float, default=0.025, help="Swing tip lift height (m).")
     parser.add_argument(
         "--mode",
@@ -134,7 +141,21 @@ def main() -> None:
     parser.add_argument("--headless-check", action="store_true", help="Print kinematic + 5s physics metrics and exit.")
     args = parser.parse_args()
 
-    if args.gait == "forward":
+    if args.pattern == "spider":
+        q_traj, init_pos, init_quat, metrics = get_spider_reference_gait(
+            args.gait,
+            stride=args.stride,
+            yaw_stride_rad=args.yaw_stride,
+            lift_height=args.lift,
+        )
+    elif args.pattern == "crab":
+        q_traj, init_pos, init_quat, metrics = get_crab_reference_gait(
+            args.gait,
+            stride=args.stride,
+            yaw_stride_rad=args.yaw_stride,
+            lift_height=args.lift,
+        )
+    elif args.gait == "forward":
         q_traj, init_pos, init_quat, metrics = get_forward_reference_gait(
             stride_y=args.stride, lift_height=args.lift
         )
@@ -142,10 +163,12 @@ def main() -> None:
         q_traj, init_pos, init_quat, metrics = get_turn_reference_gait(
             yaw_stride_rad=abs(args.yaw_stride), lift_height=args.lift
         )
-    else:
+    elif args.gait == "turn_neg":
         q_traj, init_pos, init_quat, metrics = get_turn_reference_gait(
             yaw_stride_rad=-abs(args.yaw_stride), lift_height=args.lift
         )
+    else:
+        parser.error(f"--gait {args.gait!r} is only supported with --pattern spider.")
     print(f"Kinematic metrics: {metrics}")
 
     m = mujoco.MjModel.from_xml_path(str(THINGDROID_SCENE_XML))

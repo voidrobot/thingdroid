@@ -134,11 +134,12 @@ def make_thingdroid_robot_cfg(
     collision: CollisionCfg = FIVE_FINGER_COLLISION,
     play: bool = False,
     json_path: Path | str = XC330_PROVISIONAL_JSON,
+    init_state: EntityCfg.InitialStateCfg = HOME_FRAME,
 ) -> EntityCfg:
     """Create a fresh ThingDroid robot EntityCfg (avoids mutating shared module singletons)."""
     return EntityCfg(
         spec_fn=get_thingdroid_right_spec,
-        init_state=HOME_FRAME,
+        init_state=init_state,
         collisions=(collision,),
         articulation=EntityArticulationInfoCfg(
             actuators=(make_xc330_actuator_cfg(play=play, json_path=json_path),),

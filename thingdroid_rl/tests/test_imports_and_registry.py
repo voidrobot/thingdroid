@@ -9,6 +9,8 @@ import pytest
 
 EXPECTED_TASKS = {
     "Mjlab-Locomotion-HermitCrab-ThingDroid",
+    "Mjlab-Locomotion-Spider-ThingDroid",
+    "Mjlab-Locomotion-Crab-ThingDroid",
     "Mjlab-Recovery-Flat-ThingDroid",
 }
 
