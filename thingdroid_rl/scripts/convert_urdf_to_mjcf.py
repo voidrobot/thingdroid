@@ -25,7 +25,6 @@ import mujoco
 import numpy as np
 import trimesh
 
-
 DEFAULT_URDF = Path(
     "references/allegro_hand_v6/allegro_hand_v6_description/urdf/allegro_hand_v6_f_right.urdf"
 )
@@ -225,19 +224,6 @@ def convert_urdf_to_mjcf(
     spec.compiler.meshdir = "assets"
     spec.compiler.autolimits = True
 
-    # Configure default classes for visual vs collision and joint properties
-    visual_cls = spec.add_default("visual", spec.default)
-    visual_cls.geom.type = mujoco.mjtGeom.mjGEOM_MESH
-    visual_cls.geom.contype = 0
-    visual_cls.geom.conaffinity = 0
-    visual_cls.geom.group = 2
-
-    collision_cls = spec.add_default("collision", spec.default)
-    collision_cls.geom.group = 3
-    collision_cls.geom.contype = 1
-    collision_cls.geom.conaffinity = 1
-    collision_cls.geom.rgba = [0.2, 0.6, 0.9, 0.35]
-
     # Mark all imported STL geoms as visual-only
     for geom in spec.geoms:
         geom.contype = 0
@@ -403,20 +389,17 @@ def convert_urdf_to_mjcf(
     xml_text = spec.to_xml()
     robot_xml_path.write_text(xml_text, encoding="utf-8")
 
-    # Emit scene.xml with the verified root_body (IMU-aligned) 5-finger arched HOME keyframe
+    # Emit scene.xml synchronized with HOME_FRAME SSOT in thingdroid_constants.py
+    from thingdroid_rl.robot import HOME_FRAME
+
+    joint_names = [f"joint{f}{j}" for f in range(5) for j in range(4)]
     scene_xml_path = out_dir / "scene.xml"
     scene_xml_path.write_text(
         _build_scene_xml(
             robot_xml_name=robot_xml_name,
-            init_pos=(0.0, 0.0, 0.14062),
-            init_quat=(0.990469, -0.137184, 0.012222, 0.001693),
-            home_qpos=[
-                0.8518, 0.2603, 0.5649, 0.4634,
-                0.1456, 0.5977, 0.5407, 0.3274,
-                0.0064, 0.4894, 0.5527, 0.3699,
-                -0.1496, 0.5299, 0.5510, 0.3572,
-                -0.3476, 0.5700, 0.5461, 0.3405,
-            ],
+            init_pos=tuple(float(v) for v in HOME_FRAME.pos),
+            init_quat=tuple(float(v) for v in HOME_FRAME.rot),
+            home_qpos=[float(HOME_FRAME.joint_pos[n]) for n in joint_names],
         ),
         encoding="utf-8",
     )

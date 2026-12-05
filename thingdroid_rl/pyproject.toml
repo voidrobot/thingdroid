@@ -20,9 +20,25 @@ dependencies = [
 [project.entry-points."mjlab.tasks"]
 thingdroid_rl = "thingdroid_rl.tasks"
 
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.9",
+    "trimesh>=4.0",
+]
+
 [tool.ruff]
-src = ["src"]
+src = ["src", "scripts", "tests"]
+target-version = "py312"
+line-length = 110
 indent-width = 4
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.uv]
 override-dependencies = [

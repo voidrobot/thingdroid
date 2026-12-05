@@ -1,4 +1,4 @@
-"""Preview and physics-verify the CoM-balanced 5-finger kinematic reference gait."""
+"""Interactive & headless MuJoCo preview of the hermit-crab 5-finger reference gait."""
 
 from __future__ import annotations
 
@@ -6,16 +6,36 @@ import argparse
 import time
 
 import mujoco
-import mujoco.viewer
 import numpy as np
 
-from thingdroid_rl.robot.thingdroid_constants import FINGER_TIP_SITES, THINGDROID_RIGHT_XML
-from thingdroid_rl.tasks.reference_gait import get_forward_reference_gait, get_turn_reference_gait
+from thingdroid_rl.robot import FINGER_TIP_RADIUS_M, FINGER_TIP_SITES, THINGDROID_SCENE_XML
+from thingdroid_rl.tasks.locomotion.hermit_crab.env_cfg import HERMIT_CRAB_GAIT_FREQ
+from thingdroid_rl.tasks.locomotion.hermit_crab.reference_gait import (
+    get_forward_reference_gait,
+    get_turn_reference_gait,
+)
+
+CONTROL_DT = 0.02  # 50 Hz policy control rate
+SIM_DT = 0.005  # Matches ManagerBasedRlEnvCfg sim.mujoco.timestep
 
 
 def _yaw_from_quat(q: np.ndarray) -> float:
     w, x, y, z = q
     return float(np.arctan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)))
+
+
+def _resolve_joint_and_actuator_maps(m: mujoco.MjModel) -> tuple[list[int], list[int]]:
+    joint_names = [f"joint{f}{j}" for f in range(5) for j in range(4)]
+    qpos_adrs = [
+        int(m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, n)]) for n in joint_names
+    ]
+    act_ids: list[int] = []
+    for n in joint_names:
+        aid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, f"{n}_act")
+        if aid < 0:
+            raise RuntimeError(f"Expected actuator '{n}_act' in scene model.")
+        act_ids.append(int(aid))
+    return qpos_adrs, act_ids
 
 
 def _run_open_loop_physics_check(
@@ -26,12 +46,17 @@ def _run_open_loop_physics_check(
     freq: float,
     duration_s: float = 5.0,
 ) -> dict[str, object]:
+    """Run open-loop PD tracking on the floor at true physics time base."""
+    m.opt.timestep = SIM_DT
+    substeps = max(1, round(CONTROL_DT / m.opt.timestep))
+    ctrl_dt = substeps * m.opt.timestep
+
     d = mujoco.MjData(m)
-    joint_names = [f"joint{f}{j}" for f in range(5) for j in range(4)]
-    qpos_adrs = [int(m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, n)]) for n in joint_names]
+    qpos_adrs, act_ids = _resolve_joint_and_actuator_maps(m)
     tip_ids = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, s) for s in FINGER_TIP_SITES]
     knk_ids = [
-        i for i in range(m.nbody)
+        i
+        for i in range(m.nbody)
         if (mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, i) or "").endswith(("_1", "_2", "_3"))
     ]
 
@@ -39,28 +64,31 @@ def _run_open_loop_physics_check(
     d.qpos[3:7] = init_quat
     for i, adr in enumerate(qpos_adrs):
         d.qpos[adr] = q_traj[0, i]
-    d.ctrl[:] = q_traj[0]
+    for i, aid in enumerate(act_ids):
+        d.ctrl[aid] = q_traj[0, i]
     mujoco.mj_forward(m, d)
 
     start_xy = d.qpos[:2].copy()
     prev_yaw = _yaw_from_quat(d.qpos[3:7])
     cum_yaw = 0.0
     num_phases = q_traj.shape[0]
-    steps = int(duration_s / 0.02)
+    steps = int(round(duration_s / ctrl_dt))
     z_min = 999.0
     knk_min = 999.0
     peak_h = np.zeros(5, dtype=np.float64)
     min_up_z = 1.0
 
     for step in range(steps):
-        sim_t = step * 0.02
+        sim_t = step * ctrl_dt
         phase = (sim_t * freq) % 1.0
         fidx = phase * num_phases
         i0 = int(fidx) % num_phases
         i1 = (i0 + 1) % num_phases
         alpha = fidx - int(fidx)
-        d.ctrl[:] = (1.0 - alpha) * q_traj[i0] + alpha * q_traj[i1]
-        for _ in range(4):
+        q_des = (1.0 - alpha) * q_traj[i0] + alpha * q_traj[i1]
+        for i, aid in enumerate(act_ids):
+            d.ctrl[aid] = q_des[i]
+        for _ in range(substeps):
             mujoco.mj_step(m, d)
         z_min = min(z_min, float(d.qpos[2]))
         cur_yaw = _yaw_from_quat(d.qpos[3:7])
@@ -70,15 +98,15 @@ def _run_open_loop_physics_check(
             knk_min = min(knk_min, float(d.xpos[bid, 2]))
         if step >= 25:
             for f, sid in enumerate(tip_ids):
-                peak_h[f] = max(peak_h[f], max(0.0, float(d.site_xpos[sid, 2] - 0.011)))
-        # root +Z axis in world frame
-        w, x, y, z = d.qpos[3:7]
-        up_z = 1.0 - 2.0 * (x * x + y * y)
-        min_up_z = min(min_up_z, float(up_z))
+                peak_h[f] = max(peak_h[f], max(0.0, float(d.site_xpos[sid, 2] - FINGER_TIP_RADIUS_M)))
+        _, x, y, _ = d.qpos[3:7]
+        min_up_z = min(min_up_z, float(1.0 - 2.0 * (x * x + y * y)))
 
     disp_xy = d.qpos[:2] - start_xy
     return {
-        "duration_s": duration_s,
+        "duration_s": round(steps * ctrl_dt, 3),
+        "sim_dt": m.opt.timestep,
+        "substeps": substeps,
         "disp_x_m": round(float(disp_xy[0]), 4),
         "disp_y_m": round(float(disp_xy[1]), 4),
         "yaw_rad": round(cum_yaw, 3),
@@ -91,9 +119,9 @@ def _run_open_loop_physics_check(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Preview ThingDroid 5-finger kinematic reference gait.")
+    parser = argparse.ArgumentParser(description="Preview ThingDroid hermit-crab reference gait.")
     parser.add_argument("--gait", choices=("forward", "turn_pos", "turn_neg"), default="forward")
-    parser.add_argument("--freq", type=float, default=1.0, help="Gait cycle frequency (Hz).")
+    parser.add_argument("--freq", type=float, default=HERMIT_CRAB_GAIT_FREQ, help="Gait cycle frequency (Hz).")
     parser.add_argument("--stride", type=float, default=0.024, help="Forward stride length (m).")
     parser.add_argument("--yaw-stride", type=float, default=0.24, help="Yaw turn stride magnitude (rad).")
     parser.add_argument("--lift", type=float, default=0.025, help="Swing tip lift height (m).")
@@ -120,31 +148,34 @@ def main() -> None:
         )
     print(f"Kinematic metrics: {metrics}")
 
-    scene_xml = THINGDROID_RIGHT_XML.parent / "scene.xml"
-    m = mujoco.MjModel.from_xml_path(str(scene_xml))
+    m = mujoco.MjModel.from_xml_path(str(THINGDROID_SCENE_XML))
     phys = _run_open_loop_physics_check(m, q_traj, init_pos, init_quat, freq=args.freq, duration_s=5.0)
     print(f"Open-loop 5s physics: {phys}")
     if args.headless_check:
         return
 
+    from mujoco import viewer as mj_viewer
+
+    m.opt.timestep = SIM_DT
+    substeps = max(1, round(CONTROL_DT / m.opt.timestep))
+    ctrl_dt = substeps * m.opt.timestep
+
     d = mujoco.MjData(m)
-    joint_names = [f"joint{f}{j}" for f in range(5) for j in range(4)]
-    qpos_adrs = [int(m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, n)]) for n in joint_names]
+    qpos_adrs, act_ids = _resolve_joint_and_actuator_maps(m)
 
     d.qpos[:3] = init_pos
     d.qpos[3:7] = init_quat
     for i, adr in enumerate(qpos_adrs):
         d.qpos[adr] = q_traj[0, i]
-    d.ctrl[:] = q_traj[0]
+    for i, aid in enumerate(act_ids):
+        d.ctrl[aid] = q_traj[0, i]
     mujoco.mj_forward(m, d)
 
     num_phases = q_traj.shape[0]
-    dt = m.opt.timestep
-
-    with mujoco.viewer.launch_passive(m, d) as viewer:
-        t0 = time.perf_counter()
+    with mj_viewer.launch_passive(m, d) as viewer:
+        sim_t = 0.0
         while viewer.is_running():
-            sim_t = time.perf_counter() - t0
+            t_loop = time.perf_counter()
             phase = (sim_t * args.freq) % 1.0
             fidx = phase * num_phases
             i0 = int(fidx) % num_phases
@@ -159,14 +190,15 @@ def main() -> None:
                 for i, adr in enumerate(qpos_adrs):
                     d.qpos[adr] = q_des[i]
                 mujoco.mj_forward(m, d)
-                viewer.sync()
-                time.sleep(0.01)
             else:
-                d.ctrl[:] = q_des
-                for _ in range(4):
+                for i, aid in enumerate(act_ids):
+                    d.ctrl[aid] = q_des[i]
+                for _ in range(substeps):
                     mujoco.mj_step(m, d)
-                viewer.sync()
-                time.sleep(max(0.0, 4 * dt - 0.001))
+            sim_t += ctrl_dt
+            viewer.sync()
+            elapsed = time.perf_counter() - t_loop
+            time.sleep(max(0.0, ctrl_dt - elapsed))
 
 
 if __name__ == "__main__":

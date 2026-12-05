@@ -1,30 +1,59 @@
 """Task registry entry point for mjlab plugin discovery."""
 
-from mjlab.rl import MjlabOnPolicyRunner
-from mjlab.tasks.registry import register_mjlab_task
-from mjlab.tasks.velocity.rl import VelocityOnPolicyRunner
+from __future__ import annotations
 
-from thingdroid_rl.tasks.thingdroid_recovery_env_cfg import (
-    ThingDroidRecoveryRlCfg,
-    make_thingdroid_recovery_env_cfg,
-)
-from thingdroid_rl.tasks.thingdroid_velocity_env_cfg import (
-    ThingDroidRlCfg,
-    make_thingdroid_velocity_env_cfg,
-)
+import sys
 
-register_mjlab_task(
-    task_id="Mjlab-Velocity-Flat-ThingDroid",
-    env_cfg=make_thingdroid_velocity_env_cfg(play=False),
-    play_env_cfg=make_thingdroid_velocity_env_cfg(play=True),
-    rl_cfg=ThingDroidRlCfg,
-    runner_cls=VelocityOnPolicyRunner,
-)
+HERMIT_CRAB_TASK_ID = "Mjlab-Locomotion-HermitCrab-ThingDroid"
+RECOVERY_TASK_ID = "Mjlab-Recovery-Flat-ThingDroid"
 
-register_mjlab_task(
-    task_id="Mjlab-Recovery-Flat-ThingDroid",
-    env_cfg=make_thingdroid_recovery_env_cfg(play=False),
-    play_env_cfg=make_thingdroid_recovery_env_cfg(play=True),
-    rl_cfg=ThingDroidRecoveryRlCfg,
-    runner_cls=MjlabOnPolicyRunner,
-)
+_TASKS_REGISTERED = False
+
+
+def register_thingdroid_tasks() -> None:
+    """Register all ThingDroid RL tasks into `mjlab.tasks.registry` (idempotent)."""
+    global _TASKS_REGISTERED
+    if _TASKS_REGISTERED:
+        return
+
+    from mjlab.tasks.registry import list_tasks, register_mjlab_task
+
+    from thingdroid_rl.tasks.common.warm_start import (
+        WarmStartOnPolicyRunner,
+        WarmStartVelocityOnPolicyRunner,
+    )
+    from thingdroid_rl.tasks.locomotion.hermit_crab.env_cfg import (
+        HermitCrabRlCfg,
+        make_hermit_crab_env_cfg,
+    )
+    from thingdroid_rl.tasks.recovery.env_cfg import (
+        ThingDroidRecoveryRlCfg,
+        make_recovery_env_cfg,
+    )
+
+    existing = set(list_tasks())
+    if HERMIT_CRAB_TASK_ID not in existing:
+        register_mjlab_task(
+            task_id=HERMIT_CRAB_TASK_ID,
+            env_cfg=make_hermit_crab_env_cfg(play=False),
+            play_env_cfg=make_hermit_crab_env_cfg(play=True),
+            rl_cfg=HermitCrabRlCfg,
+            runner_cls=WarmStartVelocityOnPolicyRunner,
+        )
+    if RECOVERY_TASK_ID not in existing:
+        register_mjlab_task(
+            task_id=RECOVERY_TASK_ID,
+            env_cfg=make_recovery_env_cfg(play=False),
+            play_env_cfg=make_recovery_env_cfg(play=True),
+            rl_cfg=ThingDroidRecoveryRlCfg,
+            runner_cls=WarmStartOnPolicyRunner,
+        )
+    _TASKS_REGISTERED = True
+
+
+# Guard against external `import bam.mjlab` before `import mjlab`:
+# when `bam.mjlab` is still partially initialized, defer registration without raising
+# a circular ImportError inside `mjlab._import_registered_packages()`.
+_bam_mjlab = sys.modules.get("bam.mjlab")
+if _bam_mjlab is None or hasattr(_bam_mjlab, "BamActuator"):
+    register_thingdroid_tasks()

@@ -1,18 +1,19 @@
-"""Tests for XC330-T288-T BAM actuator registration, JSON loading, and explicit overrides."""
+"""Tests for XC330-T288-T OpMode 5 BAM actuator registration, calibration, and overrides."""
 
 from __future__ import annotations
 
 import dataclasses
+import math
 
 import bam.actuators
 from bam.mjlab import BamActuatorCfg
 from bam.model import load_model
 
 from thingdroid_rl.actuator import (
+    XC330_PROVISIONAL_JSON,
     XC330BamActuator,
     XC330BamActuatorCfg,
     XC330T288Actuator,
-    XC330_PROVISIONAL_JSON,
 )
 
 
@@ -22,11 +23,40 @@ def test_xc330_registered_and_provisional_json_loads() -> None:
 
     model = load_model(str(XC330_PROVISIONAL_JSON))
     assert isinstance(model.actuator, XC330T288Actuator)
-    assert abs(float(model.kt.value) - 1.150) < 1e-6
+    assert abs(float(model.kt.value) - 1.520) < 1e-6
     assert abs(float(model.R.value) - 13.875) < 1e-6
     assert abs(float(model.current_limit.value) - 0.80) < 1e-6
-    # Verify R range permits XC330-T288-T fitting (13.875 Ohm)
     assert model.R.min <= 13.875 <= model.R.max
+    assert model.kt.min <= 1.520 <= model.kt.max
+
+
+def test_xc330_opmode5_phase_current_limit_and_datasheet_2point_alignment() -> None:
+    model = load_model(str(XC330_PROVISIONAL_JSON))
+    act = model.actuator
+    kt = float(model.kt.value)
+    R = float(model.R.value)
+
+    # 1. OpMode 5 phase-current clamping: |I_phase| <= I_lim regardless of vin
+    for vin, i_lim in ((11.1, 0.80), (11.1, 0.40), (11.8, 0.80), (11.8, 0.35)):
+        act.vin = vin
+        model.current_limit.value = i_lim
+        v_pos = float(act.compute_control(1.0, 0.0, 0.0, 0.005))
+        v_neg = float(act.compute_control(-1.0, 0.0, 0.0, 0.005))
+        assert abs(v_pos / R - i_lim) < 1e-6
+        assert abs(v_neg / R + i_lim) < 1e-6
+
+    # 2. Provisional Stage 1 2-point datasheet alignment (0.92 N*m @ 0.80 A, 65 RPM @ 11.1 V)
+    fb = float(model.friction_base.value)
+    lfm = float(model.load_friction_motor.value)
+    fv = float(model.friction_viscous.value)
+    tau_motor_stall = kt * 0.80
+    net_stall_tau = tau_motor_stall * (1.0 - lfm) - fb
+    assert abs(net_stall_tau - 0.92) / 0.92 <= 0.03, f"Net stall torque {net_stall_tau:.4f} N*m"
+
+    c = (1.0 - lfm) * kt / R
+    w_nl = (c * 11.1 - fb) / (c * kt + fv)
+    rpm_nl = w_nl * 60.0 / (2.0 * math.pi)
+    assert abs(rpm_nl - 65.0) / 65.0 <= 0.03, f"No-load speed {rpm_nl:.2f} RPM"
 
 
 def test_bam_cfg_api_and_explicit_overrides() -> None:

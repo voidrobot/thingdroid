@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -22,12 +23,11 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.spatial import ConvexHull
 
+from thingdroid_rl.robot import FINGER_TIP_RADIUS_M, THINGDROID_SCENE_XML
 
-DEFAULT_SCENE_XML = Path(
-    "thingdroid/thingdroid_rl/src/thingdroid_rl/robot/allegro_v6/scene.xml"
-)
+DEFAULT_SCENE_XML = THINGDROID_SCENE_XML
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
-TIP_SPHERE_RADIUS = 0.011
+TIP_SPHERE_RADIUS = FINGER_TIP_RADIUS_M
 
 
 @dataclass(frozen=True)
@@ -134,7 +134,7 @@ def optimize_home_stance(model: mujoco.MjModel) -> tuple[np.ndarray, np.ndarray,
     # a slight negative roll tilts the palm forward (+Y) over the 5 fingertips.
     x0 = np.concatenate([[-0.28, 0.0], q_pref])
     bounds = [(-0.65, 0.45), (-0.35, 0.35)] + list(
-        zip(opt_lo.tolist(), opt_hi.tolist())
+        zip(opt_lo.tolist(), opt_hi.tolist(), strict=True)
     )
     res = minimize(_loss, x0, method="L-BFGS-B", bounds=bounds, options={"maxiter": 600})
     _, _, pos, quat, q = _eval(res.x)
@@ -191,7 +191,7 @@ def verify_stance(
     return StanceReport(
         init_pos=[round(float(v), 5) for v in init_pos],
         init_quat=[round(float(v), 6) for v in init_quat],
-        joint_pos={name: round(float(val), 4) for name, val in zip(joint_names, home_q)},
+        joint_pos={name: round(float(val), 4) for name, val in zip(joint_names, home_q, strict=True)},
         tip_z_m=[round(float(v), 5) for v in tips[:, 2]],
         com_xyz_m=[round(float(v), 5) for v in com],
         com_hull_margin_mm=round(margin_mm, 2),
@@ -215,11 +215,15 @@ def update_scene_home_keyframe(
     root = tree.getroot()
     qpos_str = " ".join(f"{v:.5f}" for v in [*init_pos, *init_quat, *home_q])
     ctrl_str = " ".join(f"{v:.5f}" for v in home_q)
+    updated = False
     for key in root.findall("./keyframe/key"):
         if key.attrib.get("name") == "HOME":
             key.attrib["qpos"] = qpos_str
             key.attrib["ctrl"] = ctrl_str
+            updated = True
             break
+    if not updated:
+        raise ValueError(f"Missing <key name='HOME'> in {scene_xml}")
     ET.indent(tree, space="  ")
     tree.write(scene_xml, encoding="utf-8")
 
@@ -231,6 +235,9 @@ def main() -> None:
     parser.add_argument("--write-scene", action="store_true", help="Write solved HOME keyframe into scene.xml.")
     parser.add_argument("--view", action="store_true", help="Launch interactive MuJoCo viewer.")
     args = parser.parse_args()
+
+    if args.write_scene and not args.optimize:
+        parser.error("--write-scene requires --optimize.")
 
     model = mujoco.MjModel.from_xml_path(str(args.scene))
     if args.optimize:
@@ -258,6 +265,9 @@ def main() -> None:
         data.ctrl[:] = home_q
         mujoco.mj_forward(model, data)
         mj_viewer.launch(model, data)
+
+    if report.hold_5s_has_nan or report.initial_self_collisions or report.com_hull_margin_mm < 10.0:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

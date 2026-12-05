@@ -2,17 +2,29 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import mujoco
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
 from mjlab.utils.spec_config import CollisionCfg
 
-from thingdroid_rl.actuator import XC330BamActuatorCfg, XC330_PROVISIONAL_JSON
+from thingdroid_rl.actuator import XC330_PROVISIONAL_JSON, XC330BamActuatorCfg
 
 _ROBOT_DIR = Path(__file__).resolve().parent / "allegro_v6"
 THINGDROID_RIGHT_XML = _ROBOT_DIR / "thingdroid_right.xml"
-assert THINGDROID_RIGHT_XML.exists(), f"Missing robot MJCF: {THINGDROID_RIGHT_XML}"
+THINGDROID_SCENE_XML = _ROBOT_DIR / "scene.xml"
+if not THINGDROID_RIGHT_XML.exists():
+    raise FileNotFoundError(f"Missing robot MJCF: {THINGDROID_RIGHT_XML}")
+
+# Canonical names, regexes, and geometric constants (SSOT across all tasks and scripts).
+ROOT_BODY_NAME = "root_body"
+ALL_JOINTS_PATTERN = r"^joint.*"
+FINGER_TIP_COLLISION_PATTERN = r"^(thumb|index|middle|ring|pinky)_tip_collision$"
+PALM_PHALANX_COLLISION_PATTERN = r"^(palm|(thumb|index|middle|ring|pinky)_[0123])_collision$"
+NON_TIP_BODY_PATTERN = r"^(thumb|index|middle|ring|pinky)_[123]$"
+FINGER_TIP_RADIUS_M = 0.011
+NOMINAL_TOTAL_MASS_KG = 1.2072
 
 FINGER_TIP_SITES = (
     "thumb_tip",
@@ -73,25 +85,70 @@ HOME_FRAME = EntityCfg.InitialStateCfg(
 
 FIVE_FINGER_COLLISION = CollisionCfg(
     geom_names_expr=(".*_collision",),
-    condim={r"^(thumb|index|middle|ring|pinky)_tip_collision$": 3, ".*_collision": 1},
-    priority={r"^(thumb|index|middle|ring|pinky)_tip_collision$": 1},
-    friction={r"^(thumb|index|middle|ring|pinky)_tip_collision$": (1.0,)},
+    condim={FINGER_TIP_COLLISION_PATTERN: 3, ".*_collision": 1},
+    priority={FINGER_TIP_COLLISION_PATTERN: 1},
+    friction={FINGER_TIP_COLLISION_PATTERN: (1.0,)},
 )
 
-# Stage 1 provisional BAM actuator: xl330 m6 friction/armature + XC330-T288-T kt/R/vin/current_limit.
-# kp_fw=600 balances stiffness (K_eff ≈ 1.59 N*m/rad) and MuJoCo Warp solver speed.
-XC330_PROVISIONAL_ACTUATOR_CFG = XC330BamActuatorCfg(
-    json_path=str(XC330_PROVISIONAL_JSON),
-    target_names_expr=(r"^joint.*",),
-    vin=11.1,
-    kp_fw=600.0,
-    max_current=0.80,
-    vin_range=(10.5, 11.8),
-    vin_drop_gain_range=(0.0, 0.15),
-    vin_min=9.5,
-    delay_min_lag=1,
-    delay_max_lag=3,
+# Fall-recovery collision config: full tangential friction (condim=3) on palm and phalanges
+# so rolling and bracing off side/wrist contacts is physically realistic.
+RECOVERY_COLLISION = CollisionCfg(
+    geom_names_expr=(".*_collision",),
+    condim={".*_collision": 3},
+    priority={FINGER_TIP_COLLISION_PATTERN: 1},
+    friction={
+        FINGER_TIP_COLLISION_PATTERN: (1.0,),
+        ".*_collision": (0.5,),
+    },
 )
+
+
+def make_xc330_actuator_cfg(
+    *,
+    play: bool = False,
+    json_path: Path | str = XC330_PROVISIONAL_JSON,
+    kp_fw: float = 600.0,
+    max_current: float = 0.80,
+) -> XC330BamActuatorCfg:
+    """Create XC330-T288-T BAM actuator config (DR disabled in `play=True`).
+
+    Uses Stage 1 provisional JSON (`xc330_provisional.json`) by default; pass Stage 2
+    SysID JSON (`xc330_t288_t.json`) without code changes once identified.
+    """
+    return XC330BamActuatorCfg(
+        json_path=str(json_path),
+        target_names_expr=(ALL_JOINTS_PATTERN,),
+        vin=11.1,
+        kp_fw=kp_fw,
+        max_current=max_current,
+        vin_range=None if play else (10.5, 11.8),
+        vin_drop_gain_range=None if play else (0.0, 0.15),
+        vin_min=9.5,
+        delay_min_lag=0 if play else 1,
+        delay_max_lag=0 if play else 3,
+    )
+
+
+def make_thingdroid_robot_cfg(
+    *,
+    collision: CollisionCfg = FIVE_FINGER_COLLISION,
+    play: bool = False,
+    json_path: Path | str = XC330_PROVISIONAL_JSON,
+) -> EntityCfg:
+    """Create a fresh ThingDroid robot EntityCfg (avoids mutating shared module singletons)."""
+    return EntityCfg(
+        spec_fn=get_thingdroid_right_spec,
+        init_state=HOME_FRAME,
+        collisions=(collision,),
+        articulation=EntityArticulationInfoCfg(
+            actuators=(make_xc330_actuator_cfg(play=play, json_path=json_path),),
+            soft_joint_pos_limit_factor=0.9,
+        ),
+    )
+
+
+# Default train-mode singletons kept for convenience and backwards-compatible inspection.
+XC330_PROVISIONAL_ACTUATOR_CFG = make_xc330_actuator_cfg(play=False)
 
 THINGDROID_RIGHT_ROBOT_CFG = EntityCfg(
     spec_fn=get_thingdroid_right_spec,
@@ -103,24 +160,7 @@ THINGDROID_RIGHT_ROBOT_CFG = EntityCfg(
     ),
 )
 
-# Fall-recovery collision config: full tangential friction (condim=3) on palm and phalanges
-# so rolling and bracing off side/wrist contacts is physically realistic.
-RECOVERY_COLLISION = CollisionCfg(
-    geom_names_expr=(".*_collision",),
-    condim={".*_collision": 3},
-    priority={r"^(thumb|index|middle|ring|pinky)_tip_collision$": 1},
-    friction={
-        r"^(thumb|index|middle|ring|pinky)_tip_collision$": (1.0,),
-        ".*_collision": (0.5,),
-    },
-)
-
-THINGDROID_RECOVERY_ROBOT_CFG = EntityCfg(
-    spec_fn=get_thingdroid_right_spec,
-    init_state=HOME_FRAME,
+THINGDROID_RECOVERY_ROBOT_CFG = dataclasses.replace(
+    THINGDROID_RIGHT_ROBOT_CFG,
     collisions=(RECOVERY_COLLISION,),
-    articulation=EntityArticulationInfoCfg(
-        actuators=(XC330_PROVISIONAL_ACTUATOR_CFG,),
-        soft_joint_pos_limit_factor=0.9,
-    ),
 )
