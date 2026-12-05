@@ -80,7 +80,7 @@ def sample_bucket_root_pose(
         z = 0.065 + torch.rand(n, device=device) * 0.025
     elif bucket == "pinky_side":
         lo = math.radians(40.0 + 25.0 * tilt_scale)
-        hi = math.radians(55.0 + 45.0 * tilt_scale)
+        hi = math.radians(55.0 + 40.0 * tilt_scale)
         pitch = lo + torch.rand(n, device=device) * (hi - lo)
         roll = (torch.rand(n, device=device) * 2.0 - 1.0) * math.radians(15.0)
         z = 0.135 + torch.rand(n, device=device) * 0.020

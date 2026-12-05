@@ -404,15 +404,15 @@ def make_thingdroid_recovery_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
             "stages": [
                 {
                     "step": 0,
-                    "bucket_probs": (0.35, 0.20, 0.10, 0.15, 0.20),
-                    "tilt_scale": 0.75,
-                    "joint_noise_scale": 0.25,
+                    "bucket_probs": (0.20, 0.22, 0.20, 0.14, 0.24),
+                    "tilt_scale": 0.85,
+                    "joint_noise_scale": 0.40,
                     "crouch_prob": 0.0,
                     "crouch_depth": 0.0,
                 },
                 {
                     "step": 300 * NUM_STEPS_PER_ENV,
-                    "bucket_probs": (0.25, 0.20, 0.20, 0.15, 0.20),
+                    "bucket_probs": (0.20, 0.22, 0.20, 0.14, 0.24),
                     "tilt_scale": 1.00,
                     "joint_noise_scale": 0.50,
                     "crouch_prob": 0.0,
@@ -497,7 +497,7 @@ ThingDroidRecoveryRlCfg = RslRlOnPolicyRunnerCfg(
         value_loss_coef=1.0,
         use_clipped_value_loss=True,
         clip_param=0.2,
-        entropy_coef=0.001,
+        entropy_coef=0.002,
         num_learning_epochs=5,
         num_mini_batches=4,
         learning_rate=1.0e-3,
