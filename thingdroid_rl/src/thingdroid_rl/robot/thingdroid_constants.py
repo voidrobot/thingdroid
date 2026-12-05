@@ -102,3 +102,25 @@ THINGDROID_RIGHT_ROBOT_CFG = EntityCfg(
         soft_joint_pos_limit_factor=0.9,
     ),
 )
+
+# Fall-recovery collision config: full tangential friction (condim=3) on palm and phalanges
+# so rolling and bracing off side/wrist contacts is physically realistic.
+RECOVERY_COLLISION = CollisionCfg(
+    geom_names_expr=(".*_collision",),
+    condim={".*_collision": 3},
+    priority={r"^(thumb|index|middle|ring|pinky)_tip_collision$": 1},
+    friction={
+        r"^(thumb|index|middle|ring|pinky)_tip_collision$": (1.0,),
+        ".*_collision": (0.5,),
+    },
+)
+
+THINGDROID_RECOVERY_ROBOT_CFG = EntityCfg(
+    spec_fn=get_thingdroid_right_spec,
+    init_state=HOME_FRAME,
+    collisions=(RECOVERY_COLLISION,),
+    articulation=EntityArticulationInfoCfg(
+        actuators=(XC330_PROVISIONAL_ACTUATOR_CFG,),
+        soft_joint_pos_limit_factor=0.9,
+    ),
+)
