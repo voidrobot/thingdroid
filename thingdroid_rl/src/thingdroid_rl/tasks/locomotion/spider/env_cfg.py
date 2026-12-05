@@ -35,8 +35,8 @@ SPIDER_PROFILE = OmniGaitProfile(
     stride=0.028,
     yaw_stride_rad=0.28,
     lift_height=0.025,
-    yaw_drift_weight=-3.0,
-    swing_height_weight=3.0,
+    yaw_drift_weight=-8.0,
+    swing_height_weight=3.5,
 )
 
 

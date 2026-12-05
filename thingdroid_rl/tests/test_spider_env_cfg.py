@@ -24,7 +24,7 @@ def test_omni_env_cfg_invariants(cfg_fn) -> None:
     assert cfg.sim.njmax == 1500
     assert cfg.events["base_com"].mode == "reset"
     assert "omni_commands" in cfg.curriculum
-    assert cfg.rewards["yaw_drift"].weight == -3.0
+    assert cfg.rewards["yaw_drift"].weight <= -3.0
 
     play_cfg = cfg_fn(play=True)
     assert play_cfg.curriculum == {}

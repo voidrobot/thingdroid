@@ -100,8 +100,8 @@ class OmniGaitProfile:
     yaw_stride_rad: float = 0.28
     lift_height: float = 0.024
     weight_shift_xy: tuple[float, float] = (0.006, 0.006)
-    yaw_drift_weight: float = -3.0
-    swing_height_weight: float = 3.0
+    yaw_drift_weight: float = -8.0
+    swing_height_weight: float = 3.5
 
 
 _OMNI_IK_CACHE: dict[
@@ -428,10 +428,10 @@ def make_omni_locomotion_env_cfg(
         rel_forward_envs=0.0,
         heading_command=False,
         debug_vis=True,
-        forward_prob=0.14 if play else 0.20,
+        forward_prob=0.14 if play else 0.25,
         backward_prob=0.12 if play else 0.15,
-        crab_pos_prob=0.14 if play else 0.20,
-        crab_neg_prob=0.14 if play else 0.20,
+        crab_pos_prob=0.14 if play else 0.175,
+        crab_neg_prob=0.14 if play else 0.175,
         turn_pos_prob=0.08 if play else 0.10,
         turn_neg_prob=0.08 if play else 0.10,
         curve_prob=0.0,
@@ -482,7 +482,7 @@ def make_omni_locomotion_env_cfg(
             "track_angular_velocity": RewardTermCfg(
                 func=velocity_mdp.track_angular_velocity,
                 weight=2.0,
-                params={"command_name": "twist", "std": 0.22},
+                params={"command_name": "twist", "std": 0.18},
             ),
             "vel_progress": RewardTermCfg(
                 func=vel_progress,
@@ -699,10 +699,10 @@ def make_omni_locomotion_env_cfg(
                 "stages": (
                     OmniCommandStage(
                         step=0,
-                        forward_prob=0.20,
+                        forward_prob=0.25,
                         backward_prob=0.15,
-                        crab_pos_prob=0.20,
-                        crab_neg_prob=0.20,
+                        crab_pos_prob=0.175,
+                        crab_neg_prob=0.175,
                         turn_pos_prob=0.10,
                         turn_neg_prob=0.10,
                         omni_prob=0.0,
