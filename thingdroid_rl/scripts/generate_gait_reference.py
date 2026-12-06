@@ -150,6 +150,8 @@ def _rollout_candidates(
     ever_fell = torch.zeros(num_envs, dtype=torch.bool, device=device)
     ever_palm = torch.zeros(num_envs, dtype=torch.bool, device=device)
     yaw_start = torch.zeros(num_envs, device=device)
+    q_obs_acc = torch.zeros((num_envs, num_phases, 20), device=device)
+    q_obs_cnt = torch.zeros((num_phases,), device=device)
 
     for t in range(total_steps):
         phi = (t * step_dt * gait_freq) % 1.0
@@ -176,6 +178,25 @@ def _rollout_candidates(
             peak_h = torch.maximum(peak_h, tip_h)
             if palm_sensor.data.found is not None:
                 ever_palm |= (palm_sensor.data.found > 0).any(dim=-1)
+            q_obs_acc[:, i0, :] += robot.data.joint_pos
+            q_obs_cnt[i0] += 1.0
+
+    # Build phase-aligned observed joint trajectory (eliminates BAM OpMode 5 phase lag in RL imitation).
+    q_obs = torch.zeros_like(q_obs_acc)
+    populated = q_obs_cnt > 0
+    q_obs[:, populated, :] = q_obs_acc[:, populated, :] / q_obs_cnt[populated].view(1, -1, 1)
+    if not bool(populated.all()):
+        pop_idx = torch.nonzero(populated, as_tuple=False).squeeze(-1).cpu().numpy()
+        for p in range(num_phases):
+            if not bool(populated[p]):
+                # Circular linear interpolation between nearest populated phase bins.
+                dist_prev = (p - pop_idx) % num_phases
+                dist_next = (pop_idx - p) % num_phases
+                prev_b = int(pop_idx[int(np.argmin(dist_prev))])
+                next_b = int(pop_idx[int(np.argmin(dist_next))])
+                span = float((next_b - prev_b) % num_phases)
+                w = float((p - prev_b) % num_phases) / max(span, 1.0)
+                q_obs[:, p, :] = (1.0 - w) * q_obs[:, prev_b, :] + w * q_obs[:, next_b, :]
 
     yaw_end = _yaw_from_quat_batch(robot.data.root_link_quat_w)
     delta_yaw = _wrap_pi(yaw_end - yaw_start)
@@ -217,6 +238,7 @@ def _rollout_candidates(
         "fall": ever_fell,
         "palm": ever_palm,
         "score": score,
+        "q_obs": q_obs,
     }
     return score, metrics
 
@@ -248,6 +270,7 @@ def _optimize_direction(
     best_score = -1e9
     best_theta = mean.copy()
     best_q: np.ndarray | None = None
+    best_q_obs: np.ndarray | None = None
     best_pos: np.ndarray | None = None
     best_quat: np.ndarray | None = None
     best_metrics: dict[str, object] = {}
@@ -302,6 +325,7 @@ def _optimize_direction(
             best_score = float(scores[b])
             best_theta = thetas[b].copy()
             best_q = q_trajs_np[b].copy()
+            best_q_obs = metrics_t["q_obs"][b].cpu().numpy().astype(np.float32)
             best_pos = init_pos_np[b].copy()
             best_quat = init_quat_np[b].copy()
             best_metrics = {
@@ -332,9 +356,10 @@ def _optimize_direction(
         f"h={o_ph} fall={int(best_metrics['fall'])} score={best_metrics['score']:+6.2f}",
         flush=True,
     )
-    assert best_q is not None and best_pos is not None and best_quat is not None
+    assert best_q is not None and best_q_obs is not None and best_pos is not None and best_quat is not None
     return {
         "q_traj": best_q,
+        "q_obs_traj": best_q_obs,
         "init_pos": best_pos,
         "init_quat": best_quat,
         "theta": best_theta,
@@ -422,6 +447,7 @@ def generate_for_profile(
             steering_mode=np.array(profile.steering_mode),
             directions=np.array(directions),
             q_trajs=np.stack([r["q_traj"] for r in results], axis=0).astype(np.float32),
+            q_obs_trajs=np.stack([r["q_obs_traj"] for r in results], axis=0).astype(np.float32),
             init_pos=np.stack([r["init_pos"] for r in results], axis=0).astype(np.float64),
             init_quat=np.stack([r["init_quat"] for r in results], axis=0).astype(np.float64),
             thetas=np.stack([r["theta"] for r in results], axis=0).astype(np.float64),

@@ -482,8 +482,14 @@ def solve_parameterized_wave_ik(
 def load_cem_reference_gait(
     profile: LocomotionProfile,
     direction: GaitDirection,
+    *,
+    source: Literal["cmd", "obs"] = "cmd",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, object]]:
-    """Load a CEM-optimized trajectory for `(profile, direction)` from `profile.references_npz`."""
+    """Load a CEM-optimized trajectory for `(profile, direction)` from `profile.references_npz`.
+
+    `source="cmd"` returns the open-loop command trajectory (`q_trajs`, for PD preview);
+    `source="obs"` returns the phase-aligned observed joint trajectory (`q_obs_trajs`, for RL imitation).
+    """
     npz_path = profile.references_npz
     if not npz_path.is_file():
         raise FileNotFoundError(
@@ -497,7 +503,8 @@ def load_cem_reference_gait(
             f"Direction {direction!r} not in {npz_path.name} (available: {directions})"
         )
     idx = directions.index(direction)
-    q_traj = np.asarray(data["q_trajs"][idx], dtype=np.float32)
+    traj_key = "q_obs_trajs" if (source == "obs" and "q_obs_trajs" in data) else "q_trajs"
+    q_traj = np.asarray(data[traj_key][idx], dtype=np.float32)
     init_pos = np.asarray(data["init_pos"][idx], dtype=np.float64)
     init_quat = np.asarray(data["init_quat"][idx], dtype=np.float64)
     meta: dict[str, object] = {
