@@ -9,6 +9,7 @@ from thingdroid_rl.tasks.recovery.constants import (
     HANDOFF_MIN_TIPS,
     HANDOFF_ROOT_Z_MIN,
     RECOVERY_BUCKETS,
+    RECOVERY_WAYPOINTS_DIR,
     RECOVERY_WAYPOINTS_NPZ,
     SETTLE_Q_OFFSETS,
     RecoveryBucket,
@@ -18,6 +19,9 @@ from thingdroid_rl.tasks.recovery.curricula import (
     recovery_difficulty_curriculum,
 )
 from thingdroid_rl.tasks.recovery.env_cfg import (
+    CrabRecoveryRlCfg,
+    HermitCrabRecoveryRlCfg,
+    SpiderRecoveryRlCfg,
     ThingDroidRecoveryRlCfg,
     make_recovery_env_cfg,
 )
@@ -26,6 +30,18 @@ from thingdroid_rl.tasks.recovery.events import (
     get_recovery_state,
     reset_recovery_pose,
     sample_bucket_root_pose,
+)
+from thingdroid_rl.tasks.recovery.profiles import (
+    CRAB_RECOVERY_PROFILE,
+    HERMIT_CRAB_RECOVERY_PROFILE,
+    RECOVERY_CRAB_TASK_ID,
+    RECOVERY_HERMIT_CRAB_TASK_ID,
+    RECOVERY_LEGACY_TASK_ID,
+    RECOVERY_PROFILES,
+    RECOVERY_SPIDER_TASK_ID,
+    SPIDER_RECOVERY_PROFILE,
+    RecoveryProfile,
+    get_recovery_profile,
 )
 from thingdroid_rl.tasks.recovery.rewards import (
     orientation_alignment,
@@ -44,6 +60,8 @@ from thingdroid_rl.tasks.recovery.rewards import (
 )
 
 __all__ = [
+    "CRAB_RECOVERY_PROFILE",
+    "CrabRecoveryRlCfg",
     "HANDOFF_ANG_VEL_MAX",
     "HANDOFF_COS_SIM_MIN",
     "HANDOFF_DQ_RMS_MAX",
@@ -51,13 +69,25 @@ __all__ = [
     "HANDOFF_LIN_VEL_MAX",
     "HANDOFF_MIN_TIPS",
     "HANDOFF_ROOT_Z_MIN",
+    "HERMIT_CRAB_RECOVERY_PROFILE",
+    "HermitCrabRecoveryRlCfg",
     "RECOVERY_BUCKETS",
+    "RECOVERY_CRAB_TASK_ID",
+    "RECOVERY_HERMIT_CRAB_TASK_ID",
+    "RECOVERY_LEGACY_TASK_ID",
+    "RECOVERY_PROFILES",
+    "RECOVERY_SPIDER_TASK_ID",
+    "RECOVERY_WAYPOINTS_DIR",
     "RECOVERY_WAYPOINTS_NPZ",
     "RecoveryBucket",
     "RecoveryDifficultyStage",
     "RecoveryEpisodeState",
+    "RecoveryProfile",
     "SETTLE_Q_OFFSETS",
+    "SPIDER_RECOVERY_PROFILE",
+    "SpiderRecoveryRlCfg",
     "ThingDroidRecoveryRlCfg",
+    "get_recovery_profile",
     "get_recovery_state",
     "make_recovery_env_cfg",
     "orientation_alignment",

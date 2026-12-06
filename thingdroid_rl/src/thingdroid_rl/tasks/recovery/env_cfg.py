@@ -30,6 +30,12 @@ from thingdroid_rl.tasks.recovery.curricula import (
     recovery_difficulty_curriculum,
 )
 from thingdroid_rl.tasks.recovery.events import reset_recovery_pose
+from thingdroid_rl.tasks.recovery.profiles import (
+    CRAB_RECOVERY_PROFILE,
+    HERMIT_CRAB_RECOVERY_PROFILE,
+    SPIDER_RECOVERY_PROFILE,
+    RecoveryProfile,
+)
 from thingdroid_rl.tasks.recovery.rewards import (
     recovery_height,
     recovery_home_pose,
@@ -44,11 +50,18 @@ from thingdroid_rl.tasks.recovery.rewards import (
 )
 
 
-def make_recovery_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
-    """Build the ThingDroid 5-finger flat fall-recovery environment config."""
+def make_recovery_env_cfg(
+    profile: RecoveryProfile = HERMIT_CRAB_RECOVERY_PROFILE,
+    play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+    """Build the ThingDroid 5-finger flat fall-recovery environment config for `profile`."""
     dr_cfg = DomainRandomizationCfg(foot_friction_range=(0.7, 1.3))
     cfg = make_thingdroid_base_env_cfg(
-        robot_cfg=make_thingdroid_robot_cfg(collision=RECOVERY_COLLISION, play=play),
+        robot_cfg=make_thingdroid_robot_cfg(
+            init_state=profile.target_frame,
+            collision=RECOVERY_COLLISION,
+            play=play,
+        ),
         action_scale=1.5,
         episode_length_s=7.0,
         dr_cfg=dr_cfg,
@@ -61,20 +74,31 @@ def make_recovery_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
             "recovery_ref_tracking": RewardTermCfg(
                 func=recovery_ref_tracking,
                 weight=8.0,
-                params={"std": 0.45, "seg_steps": 12, "asset_cfg": SceneEntityCfg("robot")},
+                params={
+                    "std": 0.45,
+                    "seg_steps": 12,
+                    "waypoints_path": str(profile.waypoints_npz),
+                    "settle_q_offsets": dict(profile.settle_q_offsets),
+                    "asset_cfg": SceneEntityCfg("robot"),
+                },
             ),
             "recovery_orientation": RewardTermCfg(
                 func=recovery_orientation,
                 weight=5.0,
-                params={"std": 0.65, "asset_cfg": SceneEntityCfg("robot")},
+                params={
+                    "std": 0.65,
+                    "target_rot": profile.target_rot,
+                    "asset_cfg": SceneEntityCfg("robot"),
+                },
             ),
             "recovery_height": RewardTermCfg(
                 func=recovery_height,
                 weight=6.0,
                 params={
-                    "target_height": 0.138,
+                    "target_height": profile.target_height,
                     "min_height": 0.030,
                     "orient_std": 0.85,
+                    "target_rot": profile.target_rot,
                     "asset_cfg": SceneEntityCfg("robot"),
                 },
             ),
@@ -97,6 +121,8 @@ def make_recovery_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
                     "std": 0.50,
                     "min_z": 0.055,
                     "orient_std": 0.75,
+                    "target_rot": profile.target_rot,
+                    "settle_q_offsets": dict(profile.settle_q_offsets),
                     "asset_cfg": SceneEntityCfg("robot"),
                 },
             ),
@@ -104,8 +130,9 @@ def make_recovery_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
                 func=recovery_stillness,
                 weight=5.0,
                 params={
-                    "min_z": 0.120,
+                    "min_z": profile.stillness_min_z,
                     "orient_std": 0.45,
+                    "target_rot": profile.target_rot,
                     "asset_cfg": SceneEntityCfg("robot"),
                 },
             ),
@@ -128,6 +155,8 @@ def make_recovery_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
                 weight=3.5,
                 params={
                     "palm_sensor_name": "palm_ground_contact",
+                    "target_rot": profile.target_rot,
+                    "handoff_root_z_min": profile.handoff_root_z_min,
                     "asset_cfg": SceneEntityCfg("robot"),
                 },
             ),
@@ -138,6 +167,8 @@ def make_recovery_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
                     "palm_sensor_name": "palm_ground_contact",
                     "feet_sensor_name": "feet_ground_contact",
                     "min_tips": HANDOFF_MIN_TIPS,
+                    "target_rot": profile.target_rot,
+                    "handoff_root_z_min": profile.handoff_root_z_min,
                     "asset_cfg": SceneEntityCfg("robot"),
                 },
             ),
@@ -173,6 +204,8 @@ def make_recovery_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
             "joint_noise_scale": 0.60 if play else 0.40,
             "crouch_prob": 0.0,
             "crouch_depth": 0.0,
+            "target_rot": profile.target_rot,
+            "target_z": profile.target_z,
             "asset_cfg": SceneEntityCfg("robot"),
         },
     )
@@ -248,9 +281,23 @@ def make_recovery_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     return cfg
 
 
-ThingDroidRecoveryRlCfg = make_thingdroid_rl_cfg(
-    experiment_name="thingdroid_recovery",
+HermitCrabRecoveryRlCfg = make_thingdroid_rl_cfg(
+    experiment_name=HERMIT_CRAB_RECOVERY_PROFILE.experiment_name,
     entropy_coef=0.002,
     max_iterations=2000,
     save_interval=200,
 )
+SpiderRecoveryRlCfg = make_thingdroid_rl_cfg(
+    experiment_name=SPIDER_RECOVERY_PROFILE.experiment_name,
+    entropy_coef=0.002,
+    max_iterations=2000,
+    save_interval=200,
+)
+CrabRecoveryRlCfg = make_thingdroid_rl_cfg(
+    experiment_name=CRAB_RECOVERY_PROFILE.experiment_name,
+    entropy_coef=0.002,
+    max_iterations=2000,
+    save_interval=200,
+)
+# Backward-compatible alias for legacy imports.
+ThingDroidRecoveryRlCfg = HermitCrabRecoveryRlCfg

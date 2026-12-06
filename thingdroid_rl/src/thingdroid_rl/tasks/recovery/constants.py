@@ -33,4 +33,5 @@ SETTLE_Q_OFFSETS: dict[str, float] = {
     "joint41": -0.05,  # pinky MCP (-2.9 deg)
 }
 
-RECOVERY_WAYPOINTS_NPZ = Path(__file__).resolve().parent / "recovery_ref_waypoints.npz"
+RECOVERY_WAYPOINTS_DIR = Path(__file__).resolve().parent / "waypoints"
+RECOVERY_WAYPOINTS_NPZ = RECOVERY_WAYPOINTS_DIR / "hermit_crab.npz"

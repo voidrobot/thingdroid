@@ -1,22 +1,30 @@
-"""Tests for ThingDroid fall-recovery environment config, 5-bucket reset, and crouch regression."""
+"""Tests for ThingDroid fall-recovery environment configs, 5-bucket reset, and crouch regression."""
 
 from __future__ import annotations
 
+import pytest
 import torch
 from mjlab.envs import ManagerBasedRlEnv
 
 from thingdroid_rl.tasks.recovery import (
+    HERMIT_CRAB_RECOVERY_PROFILE,
     RECOVERY_BUCKETS,
+    RECOVERY_PROFILES,
     RECOVERY_WAYPOINTS_NPZ,
+    RecoveryProfile,
+    get_recovery_profile,
     get_recovery_state,
     make_recovery_env_cfg,
     recovery_ref_tracking,
 )
 
 
-def test_recovery_env_cfg_invariants() -> None:
-    assert RECOVERY_WAYPOINTS_NPZ.is_file()
-    cfg = make_recovery_env_cfg(play=False)
+@pytest.mark.parametrize("profile", list(RECOVERY_PROFILES.values()), ids=list(RECOVERY_PROFILES))
+def test_recovery_env_cfg_invariants(profile: RecoveryProfile) -> None:
+    assert profile.waypoints_npz.is_file()
+    assert get_recovery_profile(profile.name) == profile
+    assert get_recovery_profile(profile.task_id) == profile
+    cfg = make_recovery_env_cfg(profile=profile, play=False)
     assert cfg.decimation == 4
     assert cfg.sim.mujoco.timestep == 0.005
     assert cfg.episode_length_s == 7.0
@@ -24,14 +32,24 @@ def test_recovery_env_cfg_invariants() -> None:
     assert "nan_state" in cfg.terminations
     assert "fell_over" not in cfg.terminations
     assert cfg.commands == {}
+    assert cfg.rewards["recovery_height"].params["target_height"] == profile.target_height
+    assert cfg.rewards["recovery_stillness"].params["min_z"] == profile.stillness_min_z
+    assert (
+        cfg.rewards["recovery_upright"].params["handoff_root_z_min"]
+        == profile.handoff_root_z_min
+    )
+    assert cfg.rewards["recovery_orientation"].params["target_rot"] == profile.target_rot
+    assert cfg.events["reset_recovery"].params["target_rot"] == profile.target_rot
+    assert cfg.events["reset_recovery"].params["target_z"] == profile.target_z
 
-    play_cfg = make_recovery_env_cfg(play=True)
+    play_cfg = make_recovery_env_cfg(profile=profile, play=True)
     assert play_cfg.curriculum == {}
     assert play_cfg.observations["actor"].enable_corruption is False
 
 
 def test_recovery_rollout_and_crouch_ref_tracking_regression() -> None:
-    cfg = make_recovery_env_cfg(play=True)
+    assert RECOVERY_WAYPOINTS_NPZ.is_file()
+    cfg = make_recovery_env_cfg(profile=HERMIT_CRAB_RECOVERY_PROFILE, play=True)
     cfg.scene.num_envs = 10
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
 

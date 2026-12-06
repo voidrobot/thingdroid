@@ -8,10 +8,11 @@ import torch
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 
 from _eval_common import load_eval_session, validate_eval_args
-from thingdroid_rl.tasks import RECOVERY_TASK_ID
+from thingdroid_rl.tasks import RECOVERY_HERMIT_CRAB_TASK_ID
 from thingdroid_rl.tasks.recovery import (
     HANDOFF_MIN_TIPS,
     RECOVERY_BUCKETS,
+    get_recovery_profile,
     orientation_alignment,
     recovery_success_mask,
     recovery_upright_mask,
@@ -20,14 +21,21 @@ from thingdroid_rl.tasks.recovery import (
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate a ThingDroid fall-recovery checkpoint.")
+    parser.add_argument(
+        "--task",
+        default=RECOVERY_HERMIT_CRAB_TASK_ID,
+        help="Recovery task ID or profile name (default: Mjlab-Recovery-HermitCrab-ThingDroid).",
+    )
     parser.add_argument("--checkpoint", required=True, help="Path to model_*.pt checkpoint.")
     parser.add_argument("--num-envs", type=int, default=32)
     parser.add_argument("--steps", type=int, default=300, help="Rollout steps at 50 Hz (300 = 6.0 s).")
     args = parser.parse_args()
 
+    profile = get_recovery_profile(args.task)
+    task_id = profile.task_id
     ckpt_path = validate_eval_args(args.checkpoint, args.num_envs, args.steps, min_steps=1)
     env, vec_env, policy, device = load_eval_session(
-        RECOVERY_TASK_ID,
+        task_id,
         ckpt_path,
         num_envs=args.num_envs,
         episode_length_s=max(10.0, args.steps / 50.0 + 2.0),
@@ -43,7 +51,7 @@ def main() -> None:
         step_dt = float(env.step_dt)
         hold_target_steps = max(1, round(0.5 / step_dt))
 
-        print(f"\nTask: {RECOVERY_TASK_ID} | Checkpoint: {ckpt_path}")
+        print(f"\nTask: {task_id} (profile={profile.name}) | Checkpoint: {ckpt_path}")
         print(
             f"{'Bucket':<16} | {'up%':>6} {'succ%':>6} {'hold%':>6} {'t_succ(s)':>9} | "
             f"{'z_end':>6} {'cos_g':>6} {'q_rms':>6} {'tips':>5} {'palm':>5} | "
@@ -76,6 +84,8 @@ def main() -> None:
                         palm_sensor_name="palm_ground_contact",
                         feet_sensor_name="feet_ground_contact",
                         min_tips=HANDOFF_MIN_TIPS,
+                        target_rot=profile.target_rot,
+                        handoff_root_z_min=profile.handoff_root_z_min,
                         asset_cfg=asset_cfg,
                     )
                     hold_steps = torch.where(
@@ -90,16 +100,22 @@ def main() -> None:
                     ever_held |= newly_held
 
                 final_up = recovery_upright_mask(
-                    env, palm_sensor_name="palm_ground_contact", asset_cfg=asset_cfg
+                    env,
+                    palm_sensor_name="palm_ground_contact",
+                    target_rot=profile.target_rot,
+                    handoff_root_z_min=profile.handoff_root_z_min,
+                    asset_cfg=asset_cfg,
                 )
                 final_ok = recovery_success_mask(
                     env,
                     palm_sensor_name="palm_ground_contact",
                     feet_sensor_name="feet_ground_contact",
                     min_tips=HANDOFF_MIN_TIPS,
+                    target_rot=profile.target_rot,
+                    handoff_root_z_min=profile.handoff_root_z_min,
                     asset_cfg=asset_cfg,
                 )
-                _, cos_sim = orientation_alignment(env, asset_cfg)
+                _, cos_sim = orientation_alignment(env, asset_cfg, target_rot=profile.target_rot)
                 z_end = robot.data.root_link_pos_w[:, 2]
                 q_rms = torch.sqrt(
                     torch.mean((robot.data.joint_pos - robot.data.default_joint_pos) ** 2, dim=-1)

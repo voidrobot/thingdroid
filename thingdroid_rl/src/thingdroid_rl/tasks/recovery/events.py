@@ -117,6 +117,8 @@ def reset_recovery_pose(
     joint_noise_scale: float = 0.5,
     crouch_prob: float = 0.0,
     crouch_depth: float = 0.0,
+    target_rot: tuple[float, float, float, float] = HOME_FRAME.rot,
+    target_z: float = float(HOME_FRAME.pos[2]),
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
 ) -> None:
     """Reset environments to stratified collapsed/tilted fall-recovery buckets."""
@@ -143,7 +145,7 @@ def reset_recovery_pose(
     n_crouch = int(is_crouch.sum().item())
     if n_crouch > 0:
         q_home_rot = (
-            torch.tensor(HOME_FRAME.rot, dtype=torch.float32, device=env.device)
+            torch.tensor(target_rot, dtype=torch.float32, device=env.device)
             .unsqueeze(0)
             .expand(n_crouch, -1)
         )
@@ -153,7 +155,7 @@ def reset_recovery_pose(
         dpitch = (torch.rand(n_crouch, device=env.device) * 2.0 - 1.0) * tilt_lim
         root_quat[is_crouch] = quat_mul(_quat_from_euler_xyz(droll, dpitch, yaw), q_home_rot)
         z_drop = float(crouch_depth) * (0.025 + torch.rand(n_crouch, device=env.device) * 0.055)
-        root_pos[is_crouch, 2] = torch.clamp(0.145 - z_drop, min=0.075, max=0.145)
+        root_pos[is_crouch, 2] = torch.clamp(target_z - z_drop, min=0.075, max=target_z)
 
     for b_i, b_name in enumerate(RECOVERY_BUCKETS):
         mask = (~is_crouch) & (bucket_idx == b_i)
