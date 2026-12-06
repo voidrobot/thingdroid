@@ -32,7 +32,9 @@ from zenoh_common import (
 )
 
 VIN = 11.1
-ERROR_GAIN = (4096.0 / (2.0 * math.pi)) / (128.0 * 885.0)
+# Matches `XC330_DEFAULT_ERROR_GAIN` in `thingdroid_rl/actuator/xc330_bam.py`
+# (`XL330_ENCODER_COUNTS_PER_REV / (2*pi) / (XL330_KP_DIVISOR=256 * XL330_PWM_LIMIT=885)`).
+ERROR_GAIN = (4096.0 / (2.0 * math.pi)) / (256.0 * 885.0)
 TORQUE_LIMIT_NM = 1.22
 SIM_DT = 0.005
 DECIMATION = 4
@@ -283,7 +285,9 @@ def main() -> None:
                 time.sleep(0.1)
         else:
             print("[mujoco_sim_node] launching passive MuJoCo GUI viewer", flush=True)
-            with mujoco.viewer.launch_passive(sim.model, sim.data) as viewer:
+            with mujoco.viewer.launch_passive(
+                sim.model, sim.data, show_left_ui=False, show_right_ui=False
+            ) as viewer:
                 viewer.cam.lookat[:] = [0.0, 0.05, 0.10]
                 viewer.cam.distance = 0.55
                 viewer.cam.elevation = -25.0

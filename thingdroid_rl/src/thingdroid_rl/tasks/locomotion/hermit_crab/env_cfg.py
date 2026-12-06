@@ -56,6 +56,9 @@ from thingdroid_rl.tasks.locomotion.rewards import (
     base_height_l2,
     non_tip_clearance_penalty,
     self_collision_penalty,
+    standing_action_rate_l2,
+    standing_joint_vel_l2,
+    standing_stillness,
     stillness_penalty,
     undesired_contacts,
     vel_progress,
@@ -300,6 +303,21 @@ def make_hermit_crab_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
                 weight=-0.02,
                 params={"asset_cfg": SceneEntityCfg("robot")},
             ),
+            "standing_stillness": RewardTermCfg(
+                func=standing_stillness,
+                weight=4.0,
+                params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
+            ),
+            "standing_joint_vel_l2": RewardTermCfg(
+                func=standing_joint_vel_l2,
+                weight=-0.50,
+                params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
+            ),
+            "standing_action_rate_l2": RewardTermCfg(
+                func=standing_action_rate_l2,
+                weight=-3.0,
+                params={"command_name": "twist"},
+            ),
         }
     )
 
@@ -394,6 +412,14 @@ def make_hermit_crab_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
                         turn_pos_prob=0.15,
                         turn_neg_prob=0.15,
                         curve_prob=0.30,
+                        resampling_time_range=(5.0, 9.0),
+                    ),
+                    DiffDriveCommandStage(
+                        step=1999 * NUM_STEPS_PER_ENV,
+                        forward_prob=0.25,
+                        turn_pos_prob=0.125,
+                        turn_neg_prob=0.125,
+                        curve_prob=0.25,
                         resampling_time_range=(5.0, 9.0),
                     ),
                 ),

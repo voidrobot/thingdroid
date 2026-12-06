@@ -7,7 +7,7 @@ use thingdroid_ipc::{CmdVel, FallStatus, GaitMode, ModeCommand, NUM_JOINTS, Stat
 
 use crate::hal::{ActuatorCmd, SensorFrame};
 use crate::policy::PolicyEvaluator;
-use crate::stance::{FLAT_PALM_Q, GAIT_FREQ_HZ, default_joint_pos, gravity_cos_sim};
+use crate::stance::{FLAT_PALM_Q, GAIT_FREQ_HZ, SPIDER_Q, default_joint_pos, gravity_cos_sim};
 
 pub const RAMP_DURATION_S: f64 = 1.5;
 pub const RECOVERY_TIMEOUT_S: f64 = 6.0;
@@ -61,6 +61,7 @@ pub enum RobotState {
         to: GaitMode,
         start_q: [f64; NUM_JOINTS],
         elapsed_s: f64,
+        via_spider: bool,
     },
     FallenLimp {
         gait: GaitMode,
@@ -201,10 +202,20 @@ impl StateMachine {
         elapsed_s: f64,
         dt_s: f64,
         is_transition: bool,
+        via_spider: bool,
     ) -> ActuatorCmd {
         let next_t = elapsed_s + dt_s;
-        let alpha = (next_t / RAMP_DURATION_S).clamp(0.0, 1.0);
-        let targets = lerp_joints(&start_q, default_joint_pos(gait), alpha);
+        let duration_s = if via_spider { 2.0 } else { RAMP_DURATION_S };
+        let alpha = (next_t / duration_s).clamp(0.0, 1.0);
+        let targets = if via_spider {
+            if alpha < 0.5 {
+                lerp_joints(&start_q, &SPIDER_Q, alpha * 2.0)
+            } else {
+                lerp_joints(&SPIDER_Q, default_joint_pos(gait), (alpha - 0.5) * 2.0)
+            }
+        } else {
+            lerp_joints(&start_q, default_joint_pos(gait), alpha)
+        };
         if alpha >= 1.0 {
             self.last_action = [0.0; NUM_JOINTS];
             self.state = RobotState::Walking {
@@ -216,6 +227,7 @@ impl StateMachine {
                 to: gait,
                 start_q,
                 elapsed_s: next_t,
+                via_spider,
             };
         } else {
             self.state = RobotState::StandingUp {
@@ -278,6 +290,7 @@ impl StateMachine {
                 to: next,
                 start_q: ctx.sensors.positions,
                 elapsed_s: 0.0,
+                via_spider: gait != GaitMode::Spider && next != GaitMode::Spider,
             };
             return self.active_cmd(ctx.sensors.positions);
         }
@@ -513,7 +526,7 @@ impl StateMachine {
                 gait,
                 start_q,
                 elapsed_s,
-            } => self.tick_ramp(gait, start_q, elapsed_s, dt_s, false),
+            } => self.tick_ramp(gait, start_q, elapsed_s, dt_s, false, false),
             RobotState::Walking { gait, phase_rad } => {
                 self.tick_walking(gait, phase_rad, &ctx, policies)
             }
@@ -521,7 +534,8 @@ impl StateMachine {
                 to,
                 start_q,
                 elapsed_s,
-            } => self.tick_ramp(to, start_q, elapsed_s, dt_s, true),
+                via_spider,
+            } => self.tick_ramp(to, start_q, elapsed_s, dt_s, true, via_spider),
             RobotState::FallenLimp {
                 gait,
                 attempts,

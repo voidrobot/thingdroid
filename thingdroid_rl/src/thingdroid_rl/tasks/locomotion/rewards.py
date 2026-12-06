@@ -9,6 +9,7 @@ from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactSensor
 
 from thingdroid_rl.robot import NON_TIP_BODY_PATTERN
+from thingdroid_rl.tasks.locomotion.gait_clock import is_moving_cmd
 
 if TYPE_CHECKING:
     from mjlab.envs import ManagerBasedRlEnv
@@ -138,3 +139,39 @@ def yaw_drift_penalty(
     )
     wz = asset.data.root_link_ang_vel_b[:, 2]
     return torch.square(wz) * active.float()
+
+
+def standing_stillness(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    lin_std: float = 0.03,
+    ang_std: float = 0.15,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
+) -> torch.Tensor:
+    """Reward zero body linear and angular velocity when commanded to stand still."""
+    asset = env.scene[asset_cfg.name]
+    is_standing = (~is_moving_cmd(env, command_name=command_name)).float()
+    lin_sq = torch.sum(torch.square(asset.data.root_link_lin_vel_b[:, :2]), dim=1)
+    ang_sq = torch.sum(torch.square(asset.data.root_link_ang_vel_b), dim=1)
+    return is_standing * torch.exp(-lin_sq / (lin_std * lin_std) - ang_sq / (ang_std * ang_std))
+
+
+def standing_joint_vel_l2(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
+) -> torch.Tensor:
+    """Penalize squared joint velocities only when commanded to stand still."""
+    asset = env.scene[asset_cfg.name]
+    is_standing = (~is_moving_cmd(env, command_name=command_name)).float()
+    return torch.sum(torch.square(asset.data.joint_vel), dim=1) * is_standing
+
+
+def standing_action_rate_l2(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+) -> torch.Tensor:
+    """Penalize squared action deltas only when commanded to stand still."""
+    is_standing = (~is_moving_cmd(env, command_name=command_name)).float()
+    diff = env.action_manager.action - env.action_manager.prev_action
+    return torch.sum(torch.square(diff), dim=1) * is_standing

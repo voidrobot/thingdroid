@@ -1,5 +1,6 @@
 //! `thingdroid-teleop`: Unified Keyboard (`crossterm`) + Xbox (`gilrs`) teleoperation node.
 
+use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -38,6 +39,46 @@ struct Args {
     zenoh_endpoint: String,
 }
 
+/// `io::Write` wrapper converting bare `\n` into `\r\n` so `tracing` logs stay
+/// left-aligned while the terminal is in `crossterm` raw mode (`ONLCR` disabled).
+struct CrLfWriter<W: Write> {
+    inner: W,
+    prev_cr: bool,
+}
+
+impl<W: Write> CrLfWriter<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            prev_cr: false,
+        }
+    }
+}
+
+impl<W: Write> Write for CrLfWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut start = 0;
+        for (i, &b) in buf.iter().enumerate() {
+            if b == b'\n' && !self.prev_cr {
+                if start < i {
+                    self.inner.write_all(&buf[start..i])?;
+                }
+                self.inner.write_all(b"\r\n")?;
+                start = i + 1;
+            }
+            self.prev_cr = b == b'\r';
+        }
+        if start < buf.len() {
+            self.inner.write_all(&buf[start..])?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 struct RawModeGuard;
 
 impl RawModeGuard {
@@ -66,6 +107,7 @@ fn apply_deadzone(v: f32) -> f64 {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tracing_subscriber::fmt()
+        .with_writer(|| CrLfWriter::new(io::stdout()))
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
@@ -293,6 +335,17 @@ async fn run_xbox(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crlf_writer_normalizes_bare_lf_without_doubling_crlf() {
+        let mut out = Vec::new();
+        {
+            let mut w = CrLfWriter::new(&mut out);
+            w.write_all(b"line1\nline2\r\nline3\n").unwrap();
+            w.flush().unwrap();
+        }
+        assert_eq!(out, b"line1\r\nline2\r\nline3\r\n");
+    }
 
     #[test]
     fn deadzone_handles_nan_bounds_and_threshold() {

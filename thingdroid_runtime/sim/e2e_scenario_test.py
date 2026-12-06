@@ -274,7 +274,7 @@ def main() -> None:
         )
         wait_for(
             lambda s: s.get("state") == "walking" and s.get("gait") == "hermit_crab",
-            timeout_s=5.0,
+            timeout_s=10.0,
             label="Scenario 5b: Walking(HermitCrab) active",
         )
         drive(0.0, 0.0, 0.0, 0.4, "hermit_crab", "HermitCrab Settle")
