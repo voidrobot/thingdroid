@@ -87,7 +87,7 @@ def gait_swing_height(
     frequency: float = 1.2,
     duty_factor: float = 0.78,
     phase_offsets: tuple[float, ...] = _DEFAULT_WAVE_OFFSETS,
-    target_height: float = 0.026,
+    target_height: float | tuple[float, ...] = 0.026,
     tip_radius: float = FINGER_TIP_RADIUS_M,
     std: float = 0.010,
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
@@ -99,7 +99,11 @@ def gait_swing_height(
     local_phi = (phi.unsqueeze(-1) + offsets.unsqueeze(0)) % 1.0
     is_swing = local_phi >= duty_factor
     swing_prog = torch.clamp((local_phi - duty_factor) / max(1.0 - duty_factor, 1e-6), 0.0, 1.0)
-    h_target = target_height * torch.sin(math.pi * swing_prog)
+    if isinstance(target_height, tuple):
+        th = _cached_offsets(target_height, env.device).unsqueeze(0)
+    else:
+        th = target_height
+    h_target = th * torch.sin(math.pi * swing_prog)
     h_actual = torch.clamp(asset.data.site_pos_w[:, asset_cfg.site_ids, 2] - tip_radius, min=0.0)
     track = torch.exp(-torch.square((h_actual - h_target) / std))
     active = is_moving_cmd(env, command_name=command_name)

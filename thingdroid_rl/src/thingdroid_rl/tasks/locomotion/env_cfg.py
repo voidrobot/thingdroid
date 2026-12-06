@@ -1,9 +1,10 @@
-"""Unified 5-finger locomotion environment and PPO runner builder for all ThingDroid profiles."""
+"""Unified 5-finger locomotion environment and PPO runner builder (v2 CEM-imitation budget)."""
 
 from __future__ import annotations
 
 import math
 
+import numpy as np
 from mjlab.envs import ManagerBasedRlEnvCfg, mdp
 from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.event_manager import EventTermCfg
@@ -52,13 +53,18 @@ from thingdroid_rl.tasks.locomotion.profiles import (
     get_locomotion_profile,
 )
 from thingdroid_rl.tasks.locomotion.rewards import (
+    action_acc_l2,
     ang_progress,
     base_height_l2,
+    ema_ortho_vel_penalty,
+    ema_yaw_drift_penalty,
+    imitation_gated_linear_velocity,
     non_tip_clearance_penalty,
     ref_gait_tracking,
     self_collision_penalty,
-    standing_action_rate_l2,
+    standing_contact_all,
     standing_joint_vel_l2,
+    standing_pose,
     standing_stillness,
     stillness_penalty,
     undesired_contacts,
@@ -68,8 +74,47 @@ from thingdroid_rl.tasks.locomotion.rewards import (
 from thingdroid_rl.tasks.locomotion.terminations import min_base_height
 
 
-def _make_command_cfg(profile: LocomotionProfile, *, play: bool) -> AxisAlignedVelocityCommandCfg:
+def _load_cem_calibration(
+    profile: LocomotionProfile,
+) -> tuple[dict[str, tuple[float, float]], tuple[float, ...] | None]:
+    """Derive physically achievable command speed ranges & per-finger swing heights from CEM `.npz`."""
+    if not profile.references_npz.is_file():
+        return {}, None
+    data = np.load(profile.references_npz, allow_pickle=False)
+    dirs = [str(d) for d in data["directions"].tolist()]
+    v_par = data["v_par"]
+    wz_mean = data["wz_mean"]
+    peak_h_mm = data["peak_h_mm"]  # (D, 5)
+
+    ranges: dict[str, tuple[float, float]] = {}
+    for idx, d in enumerate(dirs):
+        if d in ("forward", "backward", "crab_pos", "crab_neg"):
+            v_cem = max(0.015, float(v_par[idx]))
+            lo = round(max(0.03, 0.9 * v_cem), 3)
+            hi = round(min(0.12, max(0.09, 3.0 * v_cem)), 3)
+            ranges[d] = (lo, hi)
+        else:
+            w_cem = max(0.20, abs(float(wz_mean[idx])))
+            lo = round(max(0.20, 0.45 * w_cem), 3)
+            hi = round(min(0.65, max(0.45, 1.15 * w_cem)), 3)
+            ranges[d] = (lo, hi)
+
+    # Per-finger mean CEM clearance clamped to [12, 28] mm so swing reward aligns with CEM physics.
+    mean_h_m = np.clip(peak_h_mm.mean(axis=0) / 1000.0, 0.012, 0.028)
+    swing_heights = tuple(round(float(x), 4) for x in mean_h_m)
+    return ranges, swing_heights
+
+
+def _make_command_cfg(
+    profile: LocomotionProfile,
+    cem_ranges: dict[str, tuple[float, float]],
+    *,
+    play: bool,
+) -> AxisAlignedVelocityCommandCfg:
     if profile.steering_mode == "diff_drive":
+        fwd_r = cem_ranges.get("forward", (0.04, 0.12))
+        tpos_r = cem_ranges.get("turn_pos", (0.25, 0.65))
+        tneg_r = cem_ranges.get("turn_neg", (0.20, 0.50))
         return AxisAlignedVelocityCommandCfg(
             entity_name="robot",
             resampling_time_range=(5.0, 9.0) if play else (8.0, 12.0),
@@ -86,20 +131,30 @@ def _make_command_cfg(profile: LocomotionProfile, *, play: bool) -> AxisAlignedV
             turn_neg_prob=0.15 if play else 0.0,
             curve_prob=0.30 if play else 0.0,
             omni_prob=0.0,
-            forward_speed_range=(0.05, 0.18),
+            forward_speed_range=fwd_r,
             backward_speed_range=(0.0, 0.0),
             crab_pos_speed_range=(0.0, 0.0),
             crab_neg_speed_range=(0.0, 0.0),
-            turn_pos_speed_range=(0.30, 0.70),
-            turn_neg_speed_range=(0.20, 0.50),
-            curve_speed_range=(0.05, 0.14),
+            turn_pos_speed_range=tpos_r,
+            turn_neg_speed_range=tneg_r,
+            curve_speed_range=(fwd_r[0], min(fwd_r[1], 0.10)),
             curve_yaw_range=(0.20, 0.45),
             ranges=AxisAlignedVelocityCommandCfg.Ranges(
                 lin_vel_x=(0.0, 0.0),
-                lin_vel_y=(0.0, 0.18),
-                ang_vel_z=(-0.70, 0.70),
+                lin_vel_y=(0.0, fwd_r[1]),
+                ang_vel_z=(-tneg_r[1], tpos_r[1]),
             ),
         )
+
+    fwd_r = cem_ranges.get("forward", (0.04, 0.10))
+    bwd_r = cem_ranges.get("backward", (0.03, 0.08))
+    cpos_r = cem_ranges.get("crab_pos", (0.03, 0.08))
+    cneg_r = cem_ranges.get("crab_neg", (0.04, 0.10))
+    tpos_r = cem_ranges.get("turn_pos", (0.25, 0.60))
+    tneg_r = cem_ranges.get("turn_neg", (0.25, 0.65))
+    max_x = max(cpos_r[1], cneg_r[1])
+    max_y = max(fwd_r[1], bwd_r[1])
+    max_w = max(tpos_r[1], tneg_r[1])
 
     return AxisAlignedVelocityCommandCfg(
         entity_name="robot",
@@ -109,27 +164,27 @@ def _make_command_cfg(profile: LocomotionProfile, *, play: bool) -> AxisAlignedV
         rel_forward_envs=0.0,
         heading_command=False,
         debug_vis=True,
-        forward_prob=0.14 if play else 0.25,
-        backward_prob=0.12 if play else 0.15,
-        crab_pos_prob=0.14 if play else 0.175,
-        crab_neg_prob=0.14 if play else 0.175,
-        turn_pos_prob=0.08 if play else 0.10,
-        turn_neg_prob=0.08 if play else 0.10,
+        forward_prob=0.15 if play else 0.25,
+        backward_prob=0.13 if play else 0.15,
+        crab_pos_prob=0.15 if play else 0.175,
+        crab_neg_prob=0.15 if play else 0.175,
+        turn_pos_prob=0.09 if play else 0.10,
+        turn_neg_prob=0.09 if play else 0.10,
         curve_prob=0.0,
-        omni_prob=0.25 if play else 0.0,
-        forward_speed_range=(0.05, 0.16),
-        backward_speed_range=(0.05, 0.14),
-        crab_pos_speed_range=(0.05, 0.16),
-        crab_neg_speed_range=(0.05, 0.16),
-        turn_pos_speed_range=(0.25, 0.65),
-        turn_neg_speed_range=(0.25, 0.65),
-        omni_lin_x_range=(-0.12, 0.12),
-        omni_lin_y_range=(-0.12, 0.12),
+        omni_prob=0.14 if play else 0.0,
+        forward_speed_range=fwd_r,
+        backward_speed_range=bwd_r,
+        crab_pos_speed_range=cpos_r,
+        crab_neg_speed_range=cneg_r,
+        turn_pos_speed_range=tpos_r,
+        turn_neg_speed_range=tneg_r,
+        omni_lin_x_range=(-max_x * 0.85, max_x * 0.85),
+        omni_lin_y_range=(-max_y * 0.85, max_y * 0.85),
         omni_yaw_range=(-0.45, 0.45),
         ranges=AxisAlignedVelocityCommandCfg.Ranges(
-            lin_vel_x=(-0.16, 0.16),
-            lin_vel_y=(-0.14, 0.16),
-            ang_vel_z=(-0.65, 0.65),
+            lin_vel_x=(-cneg_r[1], cpos_r[1]),
+            lin_vel_y=(-bwd_r[1], fwd_r[1]),
+            ang_vel_z=(-max_w, max_w),
         ),
     )
 
@@ -139,9 +194,13 @@ def make_locomotion_env_cfg(
     *,
     play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
-    """Build a unified 5-finger locomotion env config from a `LocomotionProfile`."""
+    """Build a unified 5-finger locomotion env config with v2 imitation-first orthogonal rewards."""
     prof = get_locomotion_profile(profile) if isinstance(profile, str) else profile
     is_diff = prof.steering_mode == "diff_drive"
+    cem_ranges, cem_swing_heights = _load_cem_calibration(prof)
+    swing_target: float | tuple[float, ...] = (
+        cem_swing_heights if cem_swing_heights is not None else prof.lift_height
+    )
 
     dr_cfg = DomainRandomizationCfg(foot_friction_range=(0.7, 1.2))
     cfg = make_thingdroid_base_env_cfg(
@@ -156,9 +215,10 @@ def make_locomotion_env_cfg(
         play=play,
     )
 
-    cfg.commands["twist"] = _make_command_cfg(prof, play=play)
+    cfg.commands["twist"] = _make_command_cfg(prof, cem_ranges, play=play)
 
     # +5 dims appended after the 66D proprioceptive prefix -> 71D Actor / 104D Critic
+    # Keeps `prof.gait_freq` (1.2 Hz) to match `thingdroid_runtime` `GAIT_FREQ_HZ` contract.
     for group in ("actor", "critic"):
         cfg.observations[group].terms["command"] = ObservationTermCfg(
             func=mdp.generated_commands,
@@ -169,49 +229,101 @@ def make_locomotion_env_cfg(
             params={"command_name": "twist", "frequency": prof.gait_freq},
         )
 
-    std_standing = {ALL_JOINTS_PATTERN: 0.12}
-    std_walking = {ALL_JOINTS_PATTERN: 0.65}
     cfg.rewards.update(
         {
+            # --- 1. Common safety & smoothness (always active) ---
+            "alive": RewardTermCfg(
+                func=mdp.is_alive,
+                weight=1.0,
+            ),
+            "base_height": RewardTermCfg(
+                func=base_height_l2,
+                weight=-20.0,
+                params={"target_height": prof.target_height, "asset_cfg": SceneEntityCfg("robot")},
+            ),
+            "palm_contact": RewardTermCfg(
+                func=undesired_contacts,
+                weight=-8.0,
+                params={"sensor_name": "palm_ground_contact"},
+            ),
+            "non_tip_clearance": RewardTermCfg(
+                func=non_tip_clearance_penalty,
+                weight=-20.0,
+                params={
+                    "min_z": prof.non_tip_min_z,
+                    "asset_cfg": SceneEntityCfg("robot", body_names=(NON_TIP_BODY_PATTERN,)),
+                },
+            ),
+            "self_collision": RewardTermCfg(
+                func=self_collision_penalty,
+                weight=-1.0,
+                params={"sensor_name": "self_collision"},
+            ),
+            "dof_pos_limits": RewardTermCfg(
+                func=mdp.joint_pos_limits,
+                weight=-1.5,
+            ),
+            "dof_torques": RewardTermCfg(
+                func=dof_torques_l2,
+                weight=-0.02,
+                params={"asset_cfg": SceneEntityCfg("robot")},
+            ),
+            "action_rate_l2": RewardTermCfg(
+                func=mdp.action_rate_l2,
+                weight=-0.001,
+            ),
+            "action_acc_l2": RewardTermCfg(
+                func=action_acc_l2,
+                weight=0.0,
+            ),
+            # --- 2. 2-scale velocity tracking (always active; style-gated while moving) ---
             "track_linear_velocity": RewardTermCfg(
-                func=velocity_mdp.track_linear_velocity,
-                weight=3.0 if is_diff else 3.5,
-                params={"command_name": "twist", "std": 0.12},
+                func=imitation_gated_linear_velocity,
+                weight=4.0,
+                params={
+                    "profile": prof,
+                    "command_name": "twist",
+                    "std": 0.10,
+                    "min_style_scale": 0.4,
+                    "imitation_std": 0.16,
+                    "frequency": prof.gait_freq,
+                    "asset_cfg": SceneEntityCfg("robot", joint_names=(ALL_JOINTS_PATTERN,)),
+                },
             ),
             "track_angular_velocity": RewardTermCfg(
                 func=velocity_mdp.track_angular_velocity,
-                weight=2.0,
-                params={"command_name": "twist", "std": 0.25 if is_diff else 0.18},
+                weight=2.5,
+                params={"command_name": "twist", "std": 0.22 if is_diff else 0.18},
             ),
-            "vel_progress": RewardTermCfg(
-                func=vel_progress,
-                weight=15.0,
-                params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
-            ),
-            "ang_progress": RewardTermCfg(
-                func=ang_progress,
-                weight=6.0 if is_diff else 5.0,
-                params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
-            ),
-            "stillness": RewardTermCfg(
-                func=stillness_penalty,
-                weight=-3.0,
+            # --- 3. Moving-only imitation & EMA DC-drift suppression ---
+            "ref_gait_tracking": RewardTermCfg(
+                func=ref_gait_tracking,
+                weight=4.0,
                 params={
+                    "profile": prof,
                     "command_name": "twist",
-                    "ang_vel_thresh": 0.15,
-                    "asset_cfg": SceneEntityCfg("robot"),
+                    "frequency": prof.gait_freq,
+                    "stride": prof.stride,
+                    "yaw_stride_rad": prof.yaw_stride_rad,
+                    "lift_height": prof.lift_height,
+                    "std": 0.14,
+                    "moving_only": True,
+                    "asset_cfg": SceneEntityCfg("robot", joint_names=(r"^joint[1-4].*",)),
                 },
             ),
-            "pose": RewardTermCfg(
-                func=velocity_mdp.variable_posture,
-                weight=0.15 if is_diff else 0.20,
+            "ref_thumb_tracking": RewardTermCfg(
+                func=ref_gait_tracking,
+                weight=5.5,
                 params={
-                    "asset_cfg": SceneEntityCfg("robot", joint_names=(ALL_JOINTS_PATTERN,)),
+                    "profile": prof,
                     "command_name": "twist",
-                    "std_standing": std_standing,
-                    "std_walking": std_walking,
-                    "std_running": std_walking,
-                    "walking_threshold": 0.02,
+                    "frequency": prof.gait_freq,
+                    "stride": prof.stride,
+                    "yaw_stride_rad": prof.yaw_stride_rad,
+                    "lift_height": prof.lift_height,
+                    "std": 0.12,
+                    "moving_only": True,
+                    "asset_cfg": SceneEntityCfg("robot", joint_names=(r"^joint0.*",)),
                 },
             ),
             "gait_contact_match": RewardTermCfg(
@@ -227,49 +339,55 @@ def make_locomotion_env_cfg(
             ),
             "gait_swing_height": RewardTermCfg(
                 func=gait_swing_height,
-                weight=prof.swing_height_weight,
+                weight=3.0,
                 params={
                     "command_name": "twist",
                     "frequency": prof.gait_freq,
                     "duty_factor": prof.wave_duty,
                     "phase_offsets": prof.wave_offsets,
-                    "target_height": 0.026 if is_diff else prof.lift_height,
+                    "target_height": swing_target,
                     "tip_radius": FINGER_TIP_RADIUS_M,
                     "std": 0.010,
                     "asset_cfg": SceneEntityCfg("robot", site_names=FINGER_TIP_SITES),
                 },
             ),
-            "ref_gait_tracking": RewardTermCfg(
-                func=ref_gait_tracking,
-                weight=3.0 if is_diff else 3.5,
-                params={
-                    "profile": prof,
-                    "command_name": "twist",
-                    "frequency": prof.gait_freq,
-                    "stride": prof.stride,
-                    "yaw_stride_rad": prof.yaw_stride_rad,
-                    "lift_height": prof.lift_height,
-                    "std": 0.28,
-                    "asset_cfg": SceneEntityCfg("robot", joint_names=(r"^joint[1-4].*",)),
-                },
+            "vel_progress": RewardTermCfg(
+                func=vel_progress,
+                weight=10.0,
+                params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
             ),
-            "ref_thumb_tracking": RewardTermCfg(
-                func=ref_gait_tracking,
-                weight=6.0 if is_diff else 5.0,
+            "ang_progress": RewardTermCfg(
+                func=ang_progress,
+                weight=5.0,
+                params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
+            ),
+            "ema_yaw_drift": RewardTermCfg(
+                func=ema_yaw_drift_penalty,
+                weight=0.0,
+                params={"command_name": "twist", "tau_s": 0.8, "asset_cfg": SceneEntityCfg("robot")},
+            ),
+            "ema_ortho_vel": RewardTermCfg(
+                func=ema_ortho_vel_penalty,
+                weight=0.0,
+                params={"command_name": "twist", "tau_s": 0.8, "asset_cfg": SceneEntityCfg("robot")},
+            ),
+            "yaw_drift": RewardTermCfg(
+                func=yaw_drift_penalty,
+                weight=-3.0,
+                params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
+            ),
+            "stillness": RewardTermCfg(
+                func=stillness_penalty,
+                weight=-3.0,
                 params={
-                    "profile": prof,
                     "command_name": "twist",
-                    "frequency": prof.gait_freq,
-                    "stride": prof.stride,
-                    "yaw_stride_rad": prof.yaw_stride_rad,
-                    "lift_height": prof.lift_height,
-                    "std": 0.22 if is_diff else 0.24,
-                    "asset_cfg": SceneEntityCfg("robot", joint_names=(r"^joint0.*",)),
+                    "ang_vel_thresh": 0.15,
+                    "asset_cfg": SceneEntityCfg("robot"),
                 },
             ),
             "foot_slip": RewardTermCfg(
                 func=velocity_mdp.feet_slip,
-                weight=-1.0,
+                weight=-0.2,
                 params={
                     "sensor_name": "feet_ground_contact",
                     "command_name": "twist",
@@ -286,80 +404,38 @@ def make_locomotion_env_cfg(
                     "command_threshold": 0.02,
                 },
             ),
-            "dof_pos_limits": RewardTermCfg(
-                func=mdp.joint_pos_limits,
-                weight=-1.5,
-            ),
-            "action_rate_l2": RewardTermCfg(
-                func=mdp.action_rate_l2,
-                weight=-0.001,
-            ),
-            "base_height": RewardTermCfg(
-                func=base_height_l2,
-                weight=-22.0,
-                params={"target_height": prof.target_height, "asset_cfg": SceneEntityCfg("robot")},
-            ),
-            "palm_contact": RewardTermCfg(
-                func=undesired_contacts,
-                weight=-8.0,
-                params={"sensor_name": "palm_ground_contact"},
-            ),
-            "non_tip_clearance": RewardTermCfg(
-                func=non_tip_clearance_penalty,
-                weight=-20.0,
-                params={
-                    "min_z": prof.non_tip_min_z,
-                    "asset_cfg": SceneEntityCfg("robot", body_names=(NON_TIP_BODY_PATTERN,)),
-                },
-            ),
-            "yaw_drift": RewardTermCfg(
-                func=yaw_drift_penalty,
-                weight=prof.yaw_drift_weight,
-                params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
-            ),
-            "self_collision": RewardTermCfg(
-                func=self_collision_penalty,
-                weight=-1.0,
-                params={"sensor_name": "self_collision"},
-            ),
-            "dof_torques": RewardTermCfg(
-                func=dof_torques_l2,
-                weight=-0.02,
-                params={"asset_cfg": SceneEntityCfg("robot")},
-            ),
+            # --- 4. Standing-only stillness, pose & 5-tip planting ---
             "standing_stillness": RewardTermCfg(
                 func=standing_stillness,
                 weight=4.0,
-                params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
+                params={
+                    "command_name": "twist",
+                    "lin_std": 0.03,
+                    "ang_std": 0.08,
+                    "asset_cfg": SceneEntityCfg("robot"),
+                },
+            ),
+            "standing_pose": RewardTermCfg(
+                func=standing_pose,
+                weight=1.5,
+                params={
+                    "command_name": "twist",
+                    "std": 0.08,
+                    "asset_cfg": SceneEntityCfg("robot", joint_names=(ALL_JOINTS_PATTERN,)),
+                },
+            ),
+            "standing_contact_all": RewardTermCfg(
+                func=standing_contact_all,
+                weight=1.5,
+                params={"sensor_name": "feet_ground_contact", "command_name": "twist"},
             ),
             "standing_joint_vel_l2": RewardTermCfg(
                 func=standing_joint_vel_l2,
-                weight=-0.50,
+                weight=0.0,
                 params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
-            ),
-            "standing_action_rate_l2": RewardTermCfg(
-                func=standing_action_rate_l2,
-                weight=-3.0,
-                params={"command_name": "twist"},
             ),
         }
     )
-
-    if is_diff:
-        cfg.rewards["thumb_swing_height"] = RewardTermCfg(
-            func=gait_swing_height,
-            weight=3.0,
-            params={
-                "command_name": "twist",
-                "frequency": prof.gait_freq,
-                "duty_factor": prof.wave_duty,
-                "phase_offsets": (0.0,),
-                "target_height": 0.030,
-                "tip_radius": FINGER_TIP_RADIUS_M,
-                "std": 0.010,
-                "asset_cfg": SceneEntityCfg("robot", site_names=("thumb_tip",)),
-            },
-        )
 
     cfg.events["reset_base"] = EventTermCfg(
         func=reset_root_state_world_yaw,
@@ -410,18 +486,108 @@ def make_locomotion_env_cfg(
     )
 
     if not play:
+        # Smoothness ramps (shared across moving & standing; prevents servo jitter without cliff)
         cfg.curriculum["action_rate_weight"] = CurriculumTermCfg(
             func=reward_weight,
             params={
                 "reward_name": "action_rate_l2",
                 "weight_stages": (
                     RewardWeightStage(step=0, weight=-0.001),
-                    RewardWeightStage(step=400 * NUM_STEPS_PER_ENV, weight=-0.02),
-                    RewardWeightStage(step=800 * NUM_STEPS_PER_ENV, weight=-0.08),
-                    RewardWeightStage(step=1200 * NUM_STEPS_PER_ENV, weight=-0.20),
+                    RewardWeightStage(step=600 * NUM_STEPS_PER_ENV, weight=-0.02),
+                    RewardWeightStage(step=1200 * NUM_STEPS_PER_ENV, weight=-0.08),
+                    RewardWeightStage(step=1800 * NUM_STEPS_PER_ENV, weight=-0.25),
                 ),
             },
         )
+        cfg.curriculum["action_acc_weight"] = CurriculumTermCfg(
+            func=reward_weight,
+            params={
+                "reward_name": "action_acc_l2",
+                "weight_stages": (
+                    RewardWeightStage(step=0, weight=0.0),
+                    RewardWeightStage(step=1000 * NUM_STEPS_PER_ENV, weight=-0.02),
+                    RewardWeightStage(step=1800 * NUM_STEPS_PER_ENV, weight=-0.06),
+                ),
+            },
+        )
+        # Imitation tracking retains high floor (3.0 / 4.0) so style never collapses.
+        cfg.curriculum["ref_gait_decay"] = CurriculumTermCfg(
+            func=reward_weight,
+            params={
+                "reward_name": "ref_gait_tracking",
+                "weight_stages": (
+                    RewardWeightStage(step=0, weight=4.0),
+                    RewardWeightStage(step=1000 * NUM_STEPS_PER_ENV, weight=3.0),
+                ),
+            },
+        )
+        cfg.curriculum["ref_thumb_decay"] = CurriculumTermCfg(
+            func=reward_weight,
+            params={
+                "reward_name": "ref_thumb_tracking",
+                "weight_stages": (
+                    RewardWeightStage(step=0, weight=5.5),
+                    RewardWeightStage(step=1000 * NUM_STEPS_PER_ENV, weight=4.0),
+                ),
+            },
+        )
+        # Bootstrap progress terms fade out once gait is established.
+        cfg.curriculum["vel_progress_decay"] = CurriculumTermCfg(
+            func=reward_weight,
+            params={
+                "reward_name": "vel_progress",
+                "weight_stages": (
+                    RewardWeightStage(step=0, weight=10.0),
+                    RewardWeightStage(step=600 * NUM_STEPS_PER_ENV, weight=3.0),
+                    RewardWeightStage(step=1300 * NUM_STEPS_PER_ENV, weight=0.0),
+                ),
+            },
+        )
+        cfg.curriculum["ang_progress_decay"] = CurriculumTermCfg(
+            func=reward_weight,
+            params={
+                "reward_name": "ang_progress",
+                "weight_stages": (
+                    RewardWeightStage(step=0, weight=5.0),
+                    RewardWeightStage(step=1300 * NUM_STEPS_PER_ENV, weight=1.5),
+                ),
+            },
+        )
+        # EMA DC drift penalties ramp after initial gait discovery.
+        cfg.curriculum["ema_yaw_drift_ramp"] = CurriculumTermCfg(
+            func=reward_weight,
+            params={
+                "reward_name": "ema_yaw_drift",
+                "weight_stages": (
+                    RewardWeightStage(step=0, weight=0.0),
+                    RewardWeightStage(step=600 * NUM_STEPS_PER_ENV, weight=-4.0),
+                    RewardWeightStage(step=1300 * NUM_STEPS_PER_ENV, weight=-8.0),
+                ),
+            },
+        )
+        cfg.curriculum["ema_ortho_vel_ramp"] = CurriculumTermCfg(
+            func=reward_weight,
+            params={
+                "reward_name": "ema_ortho_vel",
+                "weight_stages": (
+                    RewardWeightStage(step=0, weight=0.0),
+                    RewardWeightStage(step=600 * NUM_STEPS_PER_ENV, weight=-15.0),
+                    RewardWeightStage(step=1300 * NUM_STEPS_PER_ENV, weight=-30.0),
+                ),
+            },
+        )
+        cfg.curriculum["standing_joint_vel_ramp"] = CurriculumTermCfg(
+            func=reward_weight,
+            params={
+                "reward_name": "standing_joint_vel_l2",
+                "weight_stages": (
+                    RewardWeightStage(step=0, weight=0.0),
+                    RewardWeightStage(step=1400 * NUM_STEPS_PER_ENV, weight=-0.25),
+                    RewardWeightStage(step=1800 * NUM_STEPS_PER_ENV, weight=-0.50),
+                ),
+            },
+        )
+
         if is_diff:
             cfg.curriculum["diff_drive_commands"] = CurriculumTermCfg(
                 func=diff_drive_command_curriculum,
@@ -463,28 +629,6 @@ def make_locomotion_env_cfg(
                     ),
                 },
             )
-            cfg.curriculum["ref_gait_decay"] = CurriculumTermCfg(
-                func=reward_weight,
-                params={
-                    "reward_name": "ref_gait_tracking",
-                    "weight_stages": (
-                        RewardWeightStage(step=0, weight=3.0),
-                        RewardWeightStage(step=600 * NUM_STEPS_PER_ENV, weight=1.8),
-                        RewardWeightStage(step=1300 * NUM_STEPS_PER_ENV, weight=1.05),
-                    ),
-                },
-            )
-            cfg.curriculum["ref_thumb_decay"] = CurriculumTermCfg(
-                func=reward_weight,
-                params={
-                    "reward_name": "ref_thumb_tracking",
-                    "weight_stages": (
-                        RewardWeightStage(step=0, weight=6.0),
-                        RewardWeightStage(step=600 * NUM_STEPS_PER_ENV, weight=3.6),
-                        RewardWeightStage(step=1300 * NUM_STEPS_PER_ENV, weight=2.1),
-                    ),
-                },
-            )
         else:
             cfg.curriculum["omni_commands"] = CurriculumTermCfg(
                 func=omni_command_curriculum,
@@ -504,59 +648,37 @@ def make_locomotion_env_cfg(
                         ),
                         OmniCommandStage(
                             step=600 * NUM_STEPS_PER_ENV,
-                            forward_prob=0.14,
-                            backward_prob=0.12,
-                            crab_pos_prob=0.14,
-                            crab_neg_prob=0.14,
-                            turn_pos_prob=0.08,
-                            turn_neg_prob=0.08,
-                            omni_prob=0.25,
+                            forward_prob=0.15,
+                            backward_prob=0.13,
+                            crab_pos_prob=0.15,
+                            crab_neg_prob=0.15,
+                            turn_pos_prob=0.09,
+                            turn_neg_prob=0.09,
+                            omni_prob=0.19,
                             resampling_time_range=(5.0, 9.0),
                         ),
                         OmniCommandStage(
                             step=1400 * NUM_STEPS_PER_ENV,
-                            forward_prob=0.13,
-                            backward_prob=0.10,
-                            crab_pos_prob=0.13,
-                            crab_neg_prob=0.13,
-                            turn_pos_prob=0.075,
-                            turn_neg_prob=0.075,
-                            omni_prob=0.21,
+                            forward_prob=0.14,
+                            backward_prob=0.11,
+                            crab_pos_prob=0.14,
+                            crab_neg_prob=0.14,
+                            turn_pos_prob=0.09,
+                            turn_neg_prob=0.09,
+                            omni_prob=0.14,
                             resampling_time_range=(5.0, 9.0),
                         ),
                         OmniCommandStage(
                             step=1800 * NUM_STEPS_PER_ENV,
-                            forward_prob=0.11,
-                            backward_prob=0.09,
-                            crab_pos_prob=0.11,
-                            crab_neg_prob=0.11,
-                            turn_pos_prob=0.07,
-                            turn_neg_prob=0.07,
-                            omni_prob=0.19,
+                            forward_prob=0.12,
+                            backward_prob=0.10,
+                            crab_pos_prob=0.12,
+                            crab_neg_prob=0.12,
+                            turn_pos_prob=0.09,
+                            turn_neg_prob=0.09,
+                            omni_prob=0.11,
                             resampling_time_range=(5.0, 9.0),
                         ),
-                    ),
-                },
-            )
-            cfg.curriculum["ref_gait_decay"] = CurriculumTermCfg(
-                func=reward_weight,
-                params={
-                    "reward_name": "ref_gait_tracking",
-                    "weight_stages": (
-                        RewardWeightStage(step=0, weight=3.5),
-                        RewardWeightStage(step=600 * NUM_STEPS_PER_ENV, weight=2.0),
-                        RewardWeightStage(step=1300 * NUM_STEPS_PER_ENV, weight=1.0),
-                    ),
-                },
-            )
-            cfg.curriculum["ref_thumb_decay"] = CurriculumTermCfg(
-                func=reward_weight,
-                params={
-                    "reward_name": "ref_thumb_tracking",
-                    "weight_stages": (
-                        RewardWeightStage(step=0, weight=5.0),
-                        RewardWeightStage(step=600 * NUM_STEPS_PER_ENV, weight=3.0),
-                        RewardWeightStage(step=1300 * NUM_STEPS_PER_ENV, weight=1.5),
                     ),
                 },
             )
