@@ -4,14 +4,26 @@ from __future__ import annotations
 
 import sys
 
-HERMIT_CRAB_TASK_ID = "Mjlab-Locomotion-HermitCrab-ThingDroid"
-SPIDER_TASK_ID = "Mjlab-Locomotion-Spider-ThingDroid"
-CRAB_TASK_ID = "Mjlab-Locomotion-Crab-ThingDroid"
-RECOVERY_HERMIT_CRAB_TASK_ID = "Mjlab-Recovery-HermitCrab-ThingDroid"
-RECOVERY_SPIDER_TASK_ID = "Mjlab-Recovery-Spider-ThingDroid"
-RECOVERY_CRAB_TASK_ID = "Mjlab-Recovery-Crab-ThingDroid"
-# Backward-compatible legacy alias mapped to HermitCrab recovery.
-RECOVERY_TASK_ID = "Mjlab-Recovery-Flat-ThingDroid"
+from thingdroid_rl.tasks.task_ids import (
+    CRAB_TASK_ID,
+    HERMIT_CRAB_TASK_ID,
+    RECOVERY_CRAB_TASK_ID,
+    RECOVERY_HERMIT_CRAB_TASK_ID,
+    RECOVERY_SPIDER_TASK_ID,
+    RECOVERY_TASK_ID,
+    SPIDER_TASK_ID,
+)
+
+__all__ = [
+    "CRAB_TASK_ID",
+    "HERMIT_CRAB_TASK_ID",
+    "RECOVERY_CRAB_TASK_ID",
+    "RECOVERY_HERMIT_CRAB_TASK_ID",
+    "RECOVERY_SPIDER_TASK_ID",
+    "RECOVERY_TASK_ID",
+    "SPIDER_TASK_ID",
+    "register_thingdroid_tasks",
+]
 
 _TASKS_REGISTERED = False
 
@@ -41,58 +53,38 @@ def register_thingdroid_tasks() -> None:
         make_spider_env_cfg,
     )
     from thingdroid_rl.tasks.recovery.env_cfg import (
-        CrabRecoveryRlCfg,
-        HermitCrabRecoveryRlCfg,
-        SpiderRecoveryRlCfg,
         make_recovery_env_cfg,
+        make_recovery_rl_cfg,
     )
-    from thingdroid_rl.tasks.recovery.profiles import (
-        CRAB_RECOVERY_PROFILE,
-        HERMIT_CRAB_RECOVERY_PROFILE,
-        SPIDER_RECOVERY_PROFILE,
-    )
+    from thingdroid_rl.tasks.recovery.profiles import RECOVERY_PROFILES
 
     existing = set(list_tasks())
-    if HERMIT_CRAB_TASK_ID not in existing:
-        register_mjlab_task(
-            task_id=HERMIT_CRAB_TASK_ID,
-            env_cfg=make_hermit_crab_env_cfg(play=False),
-            play_env_cfg=make_hermit_crab_env_cfg(play=True),
-            rl_cfg=HermitCrabRlCfg,
-            runner_cls=WarmStartVelocityOnPolicyRunner,
-        )
-    if SPIDER_TASK_ID not in existing:
-        register_mjlab_task(
-            task_id=SPIDER_TASK_ID,
-            env_cfg=make_spider_env_cfg(play=False),
-            play_env_cfg=make_spider_env_cfg(play=True),
-            rl_cfg=SpiderRlCfg,
-            runner_cls=WarmStartVelocityOnPolicyRunner,
-        )
-    if CRAB_TASK_ID not in existing:
-        register_mjlab_task(
-            task_id=CRAB_TASK_ID,
-            env_cfg=make_crab_env_cfg(play=False),
-            play_env_cfg=make_crab_env_cfg(play=True),
-            rl_cfg=CrabRlCfg,
-            runner_cls=WarmStartVelocityOnPolicyRunner,
-        )
-
-    recovery_specs = (
-        (RECOVERY_HERMIT_CRAB_TASK_ID, HERMIT_CRAB_RECOVERY_PROFILE, HermitCrabRecoveryRlCfg),
-        (RECOVERY_TASK_ID, HERMIT_CRAB_RECOVERY_PROFILE, HermitCrabRecoveryRlCfg),
-        (RECOVERY_SPIDER_TASK_ID, SPIDER_RECOVERY_PROFILE, SpiderRecoveryRlCfg),
-        (RECOVERY_CRAB_TASK_ID, CRAB_RECOVERY_PROFILE, CrabRecoveryRlCfg),
+    locomotion_specs = (
+        (HERMIT_CRAB_TASK_ID, make_hermit_crab_env_cfg, HermitCrabRlCfg),
+        (SPIDER_TASK_ID, make_spider_env_cfg, SpiderRlCfg),
+        (CRAB_TASK_ID, make_crab_env_cfg, CrabRlCfg),
     )
-    for task_id, profile, rl_cfg in recovery_specs:
+    for task_id, env_fn, rl_cfg in locomotion_specs:
         if task_id not in existing:
             register_mjlab_task(
                 task_id=task_id,
-                env_cfg=make_recovery_env_cfg(profile=profile, play=False),
-                play_env_cfg=make_recovery_env_cfg(profile=profile, play=True),
+                env_cfg=env_fn(play=False),
+                play_env_cfg=env_fn(play=True),
                 rl_cfg=rl_cfg,
-                runner_cls=WarmStartOnPolicyRunner,
+                runner_cls=WarmStartVelocityOnPolicyRunner,
             )
+
+    for profile in RECOVERY_PROFILES.values():
+        rl_cfg = make_recovery_rl_cfg(profile)
+        for task_id in (profile.task_id, *profile.legacy_task_ids):
+            if task_id not in existing:
+                register_mjlab_task(
+                    task_id=task_id,
+                    env_cfg=make_recovery_env_cfg(profile=profile, play=False),
+                    play_env_cfg=make_recovery_env_cfg(profile=profile, play=True),
+                    rl_cfg=rl_cfg,
+                    runner_cls=WarmStartOnPolicyRunner,
+                )
     _TASKS_REGISTERED = True
 
 

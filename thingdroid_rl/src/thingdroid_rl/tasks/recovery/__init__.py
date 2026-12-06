@@ -24,6 +24,7 @@ from thingdroid_rl.tasks.recovery.env_cfg import (
     SpiderRecoveryRlCfg,
     ThingDroidRecoveryRlCfg,
     make_recovery_env_cfg,
+    make_recovery_rl_cfg,
 )
 from thingdroid_rl.tasks.recovery.events import (
     RecoveryEpisodeState,
@@ -90,6 +91,7 @@ __all__ = [
     "get_recovery_profile",
     "get_recovery_state",
     "make_recovery_env_cfg",
+    "make_recovery_rl_cfg",
     "orientation_alignment",
     "recovery_difficulty_curriculum",
     "recovery_height",

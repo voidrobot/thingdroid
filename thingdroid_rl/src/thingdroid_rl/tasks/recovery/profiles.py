@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 
 from mjlab.entity import EntityCfg
 
@@ -12,39 +13,49 @@ from thingdroid_rl.tasks.locomotion.crab.constants import CRAB_HOME_FRAME
 from thingdroid_rl.tasks.locomotion.spider.constants import SPIDER_HOME_FRAME
 from thingdroid_rl.tasks.recovery.constants import (
     HANDOFF_ROOT_Z_MIN,
+    RECOVERY_CRAB_TASK_ID,
+    RECOVERY_HERMIT_CRAB_TASK_ID,
+    RECOVERY_LEGACY_TASK_ID,
+    RECOVERY_SPIDER_TASK_ID,
     RECOVERY_WAYPOINTS_DIR,
     SETTLE_Q_OFFSETS,
 )
 
-RECOVERY_HERMIT_CRAB_TASK_ID = "Mjlab-Recovery-HermitCrab-ThingDroid"
-RECOVERY_SPIDER_TASK_ID = "Mjlab-Recovery-Spider-ThingDroid"
-RECOVERY_CRAB_TASK_ID = "Mjlab-Recovery-Crab-ThingDroid"
-RECOVERY_LEGACY_TASK_ID = "Mjlab-Recovery-Flat-ThingDroid"
-
 
 @dataclass(frozen=True)
 class RecoveryProfile:
-    """Declarative target stance, height thresholds, and waypoint source for fall recovery."""
+    """Immutable, hashable target stance and threshold profile for fall recovery.
+
+    `target_height` is the wrist height shaped by `recovery_height` (slightly below nominal
+    `target_z` so 5 fingertips remain firmly planted under gravity sag), whereas `target_z`
+    is the nominal standing root height from `target_frame.pos[2]`.
+    """
 
     name: str
     task_id: str
     experiment_name: str
-    target_frame: EntityCfg.InitialStateCfg
+    target_frame: EntityCfg.InitialStateCfg = field(hash=False)
     target_height: float
     handoff_root_z_min: float
     stillness_min_z: float
-    waypoints_npz: Path
-    settle_q_offsets: dict[str, float] = field(default_factory=dict)
+    settle_q_offsets: tuple[tuple[str, float], ...] = ()
+    legacy_task_ids: tuple[str, ...] = ()
 
     @property
     def target_rot(self) -> tuple[float, float, float, float]:
-        """Return target root wxyz quaternion."""
-        return tuple(float(v) for v in self.target_frame.rot)  # type: ignore[return-value]
+        """Return target root wxyz quaternion as a strict 4-tuple."""
+        w, x, y, z = self.target_frame.rot
+        return (float(w), float(x), float(y), float(z))
 
     @property
     def target_z(self) -> float:
         """Return target root nominal standing height (m)."""
         return float(self.target_frame.pos[2])
+
+    @property
+    def waypoints_npz(self) -> Path:
+        """Return canonical CEM reference waypoints path for this profile."""
+        return RECOVERY_WAYPOINTS_DIR / f"{self.name}.npz"
 
 
 HERMIT_CRAB_RECOVERY_PROFILE = RecoveryProfile(
@@ -55,8 +66,8 @@ HERMIT_CRAB_RECOVERY_PROFILE = RecoveryProfile(
     target_height=0.138,
     handoff_root_z_min=HANDOFF_ROOT_Z_MIN,
     stillness_min_z=0.120,
-    waypoints_npz=RECOVERY_WAYPOINTS_DIR / "hermit_crab.npz",
-    settle_q_offsets=dict(SETTLE_Q_OFFSETS),
+    settle_q_offsets=tuple(SETTLE_Q_OFFSETS.items()),
+    legacy_task_ids=(RECOVERY_LEGACY_TASK_ID,),
 )
 
 SPIDER_RECOVERY_PROFILE = RecoveryProfile(
@@ -67,8 +78,6 @@ SPIDER_RECOVERY_PROFILE = RecoveryProfile(
     target_height=0.138,
     handoff_root_z_min=0.125,
     stillness_min_z=0.120,
-    waypoints_npz=RECOVERY_WAYPOINTS_DIR / "spider.npz",
-    settle_q_offsets={},
 )
 
 CRAB_RECOVERY_PROFILE = RecoveryProfile(
@@ -76,25 +85,26 @@ CRAB_RECOVERY_PROFILE = RecoveryProfile(
     task_id=RECOVERY_CRAB_TASK_ID,
     experiment_name="thingdroid_recovery_crab",
     target_frame=CRAB_HOME_FRAME,
-    target_height=0.130,
+    target_height=0.128,
     handoff_root_z_min=0.115,
     stillness_min_z=0.110,
-    waypoints_npz=RECOVERY_WAYPOINTS_DIR / "crab.npz",
-    settle_q_offsets={},
 )
 
-RECOVERY_PROFILES: dict[str, RecoveryProfile] = {
-    HERMIT_CRAB_RECOVERY_PROFILE.name: HERMIT_CRAB_RECOVERY_PROFILE,
-    SPIDER_RECOVERY_PROFILE.name: SPIDER_RECOVERY_PROFILE,
-    CRAB_RECOVERY_PROFILE.name: CRAB_RECOVERY_PROFILE,
-}
+RECOVERY_PROFILES = MappingProxyType(
+    {
+        HERMIT_CRAB_RECOVERY_PROFILE.name: HERMIT_CRAB_RECOVERY_PROFILE,
+        SPIDER_RECOVERY_PROFILE.name: SPIDER_RECOVERY_PROFILE,
+        CRAB_RECOVERY_PROFILE.name: CRAB_RECOVERY_PROFILE,
+    }
+)
 
-_TASK_ID_TO_PROFILE: dict[str, RecoveryProfile] = {
-    RECOVERY_HERMIT_CRAB_TASK_ID: HERMIT_CRAB_RECOVERY_PROFILE,
-    RECOVERY_LEGACY_TASK_ID: HERMIT_CRAB_RECOVERY_PROFILE,
-    RECOVERY_SPIDER_TASK_ID: SPIDER_RECOVERY_PROFILE,
-    RECOVERY_CRAB_TASK_ID: CRAB_RECOVERY_PROFILE,
-}
+_TASK_ID_TO_PROFILE = MappingProxyType(
+    {
+        tid: prof
+        for prof in RECOVERY_PROFILES.values()
+        for tid in (prof.task_id, *prof.legacy_task_ids)
+    }
+)
 
 
 def get_recovery_profile(key: str) -> RecoveryProfile:

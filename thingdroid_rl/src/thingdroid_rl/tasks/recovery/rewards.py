@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 from weakref import WeakKeyDictionary
@@ -33,9 +33,22 @@ if TYPE_CHECKING:
 _DEFAULT_ROBOT_CFG = SceneEntityCfg("robot")
 _DEFAULT_TIPS_CFG = SceneEntityCfg("robot", site_names=FINGER_TIP_SITES)
 
+_SettleOffsetsArg = Mapping[str, float] | Sequence[tuple[str, float]] | None
 _HOME_GRAV_CACHE: dict[tuple[tuple[float, float, float, float], str], torch.Tensor] = {}
-_WAYPOINTS_CACHE: dict[tuple[str, str], torch.Tensor] = {}
-_SETTLE_Q_CACHE: WeakKeyDictionary[ManagerBasedRlEnv, torch.Tensor] = WeakKeyDictionary()
+_WAYPOINTS_CACHE: dict[tuple[str, int, str], torch.Tensor] = {}
+_SETTLE_Q_CACHE: WeakKeyDictionary[
+    ManagerBasedRlEnv,
+    dict[tuple[str, tuple[tuple[str, float], ...]], torch.Tensor],
+] = WeakKeyDictionary()
+
+
+def _normalize_offsets(settle_q_offsets: _SettleOffsetsArg) -> tuple[tuple[str, float], ...]:
+    """Normalize joint-offset overrides into a canonical sorted tuple for cache keys."""
+    if settle_q_offsets is None:
+        return tuple(sorted((k, float(v)) for k, v in SETTLE_Q_OFFSETS.items()))
+    if isinstance(settle_q_offsets, Mapping):
+        return tuple(sorted((k, float(v)) for k, v in settle_q_offsets.items()))
+    return tuple(sorted((k, float(v)) for k, v in settle_q_offsets))
 
 
 def _target_projected_gravity(
@@ -43,11 +56,14 @@ def _target_projected_gravity(
     device: str | torch.device,
 ) -> torch.Tensor:
     """Return cached unit projected gravity vector in `root_body` frame at `target_rot`."""
-    rot_key = tuple(float(v) for v in target_rot)
-    key = (rot_key, str(device))
+    w, x, y, z = target_rot
+    rot_key = (float(w), float(x), float(y), float(z))
+    dev_key = str(torch.device(device))
+    key = (rot_key, dev_key)
     cached = _HOME_GRAV_CACHE.get(key)
     if cached is None:
         q = torch.tensor(rot_key, dtype=torch.float32, device=device).unsqueeze(0)
+        q = q / torch.linalg.norm(q, dim=-1, keepdim=True).clamp(min=1e-8)
         g_w = torch.tensor([[0.0, 0.0, -1.0]], dtype=torch.float32, device=device)
         cached = quat_apply_inverse(q, g_w).squeeze(0)
         _HOME_GRAV_CACHE[key] = cached
@@ -57,19 +73,24 @@ def _target_projected_gravity(
 def _get_recovery_settle_q(
     env: ManagerBasedRlEnv,
     asset_cfg: SceneEntityCfg,
-    settle_q_offsets: Mapping[str, float] | None = None,
+    settle_q_offsets: _SettleOffsetsArg = None,
 ) -> torch.Tensor:
-    """Return cached `(N, 20)` verified 5-tip grounded target pose for the active profile."""
-    cached = _SETTLE_Q_CACHE.get(env)
+    """Return cached `(N, 20)` verified 5-tip grounded target pose keyed by asset and offsets."""
+    offsets_key = _normalize_offsets(settle_q_offsets)
+    cache_key = (asset_cfg.name, offsets_key)
+    env_cache = _SETTLE_Q_CACHE.get(env)
+    if env_cache is None:
+        env_cache = {}
+        _SETTLE_Q_CACHE[env] = env_cache
+    cached = env_cache.get(cache_key)
     if cached is not None and cached.shape[0] == env.num_envs:
         return cached
     asset = env.scene[asset_cfg.name]
     q_settle = asset.data.default_joint_pos.clone()
-    offsets = SETTLE_Q_OFFSETS if settle_q_offsets is None else settle_q_offsets
-    for jname, delta in offsets.items():
+    for jname, delta in offsets_key:
         jidx = int(asset.find_joints(jname)[0][0])
-        q_settle[:, jidx] += float(delta)
-    _SETTLE_Q_CACHE[env] = q_settle
+        q_settle[:, jidx] += delta
+    env_cache[cache_key] = q_settle
     return q_settle
 
 
@@ -77,13 +98,23 @@ def _get_recovery_ref_waypoints(
     device: str | torch.device,
     waypoints_path: Path | str = RECOVERY_WAYPOINTS_NPZ,
 ) -> torch.Tensor:
-    """Load and cache `(B, K, 20)` CEM-verified recovery reference waypoints on `device`."""
-    resolved = str(Path(waypoints_path))
-    key = (resolved, str(device))
+    """Load, validate, and cache `(B, K, 20)` CEM recovery waypoints keyed by path, mtime, device."""
+    resolved = Path(waypoints_path).resolve()
+    mtime_ns = resolved.stat().st_mtime_ns
+    key = (str(resolved), mtime_ns, str(torch.device(device)))
     cached = _WAYPOINTS_CACHE.get(key)
     if cached is None:
-        data = np.load(resolved)
-        wps = np.stack([data[b] for b in RECOVERY_BUCKETS], axis=0).astype(np.float32)
+        with np.load(resolved) as data:
+            missing = [b for b in RECOVERY_BUCKETS if b not in data.files]
+            if missing:
+                raise KeyError(f"Waypoints file {resolved} missing buckets: {missing}")
+            wps = np.stack([data[b] for b in RECOVERY_BUCKETS], axis=0).astype(np.float32)
+        if wps.ndim != 3 or wps.shape[0] != len(RECOVERY_BUCKETS) or wps.shape[2] != 20:
+            raise ValueError(
+                f"Invalid waypoints shape {wps.shape} in {resolved}; expected ({len(RECOVERY_BUCKETS)}, K, 20)."
+            )
+        if not np.isfinite(wps).all():
+            raise ValueError(f"Non-finite values detected in waypoints file {resolved}.")
         cached = torch.from_numpy(wps).to(device=device)
         _WAYPOINTS_CACHE[key] = cached
     return cached
@@ -119,7 +150,7 @@ def recovery_orientation(
 
 def recovery_height(
     env: ManagerBasedRlEnv,
-    target_height: float = 0.145,
+    target_height: float = 0.138,
     min_height: float = 0.030,
     orient_std: float = 0.85,
     target_rot: tuple[float, float, float, float] = HOME_FRAME.rot,
@@ -173,7 +204,7 @@ def recovery_home_pose(
     min_z: float = 0.055,
     orient_std: float = 0.75,
     target_rot: tuple[float, float, float, float] = HOME_FRAME.rot,
-    settle_q_offsets: Mapping[str, float] | None = None,
+    settle_q_offsets: _SettleOffsetsArg = None,
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
 ) -> torch.Tensor:
     """Reward settling joint angles onto the verified 5-tip grounded target pose."""
@@ -337,7 +368,7 @@ def recovery_ref_tracking(
     std: float = 0.45,
     seg_steps: int = 12,
     waypoints_path: Path | str = RECOVERY_WAYPOINTS_NPZ,
-    settle_q_offsets: Mapping[str, float] | None = None,
+    settle_q_offsets: _SettleOffsetsArg = None,
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
 ) -> torch.Tensor:
     """DeepMimic joint-trajectory tracking over CEM-verified recovery waypoints."""

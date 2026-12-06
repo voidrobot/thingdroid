@@ -38,7 +38,7 @@ def main() -> None:
         task_id,
         ckpt_path,
         num_envs=args.num_envs,
-        episode_length_s=max(10.0, args.steps / 50.0 + 2.0),
+        episode_length_s=max(10.0, args.steps * 0.02 + 2.0),
     )
 
     try:
@@ -67,6 +67,8 @@ def main() -> None:
                 reset_term.params["bucket_probs"] = tuple(probs)
                 reset_term.params["tilt_scale"] = 1.0
                 reset_term.params["joint_noise_scale"] = 0.6
+                reset_term.params["crouch_prob"] = 0.0
+                reset_term.params["crouch_depth"] = 0.0
 
                 obs = vec_env.reset()
                 obs_dict = obs[0] if isinstance(obs, tuple) else obs
