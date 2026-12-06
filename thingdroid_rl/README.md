@@ -39,9 +39,9 @@ thingdroid_rl/
 
 | 태스크 ID | 역할 / 스탠스 | 아카이브 디렉토리 (`checkpoints/`) | Stage 1 대표 성능 |
 | :--- | :--- | :--- | :--- |
-| `Mjlab-Locomotion-HermitCrab-ThingDroid` | 차동구동 보행 (`HOME_FRAME`) | `locomotion_hermit_crab/` (`model_1999.pt`) | 전 명령 `fall=0`, `Forward +Y +0.074 m/s` |
-| `Mjlab-Locomotion-Spider-ThingDroid` | 방사형 전방향 보행 (`SPIDER_HOME_FRAME`) | `locomotion_spider/` (`model_1999.pt`) | 전 방향 `fall=0`, `\|yaw\| ≤ 0.21 rad`, `Turn` 정밀 추종 |
-| `Mjlab-Locomotion-Crab-ThingDroid` | 광폭 횡개방 전방향 보행 (`CRAB_HOME_FRAME`) | `locomotion_crab/` (`model_1999.pt`) | 5지 완접지 `0.98~0.99`, `Crab ±X +0.092/-0.085 m/s` |
+| `Mjlab-Locomotion-HermitCrab-ThingDroid` | 차동구동 보행 (`HOME_FRAME`) | `locomotion_hermit_crab/` (`model_2598.pt`) | 전 명령 `fall=0`, `Forward +Y +0.069 m/s`, 정지 `dq_rms=0.012` |
+| `Mjlab-Locomotion-Spider-ThingDroid` | 방사형 전방향 보행 (`SPIDER_HOME_FRAME`) | `locomotion_spider/` (`model_2997.pt`) | 전 방향 `fall=0`, `Stand(0)` `peak_h ≤ 0.7 mm`, 정지 `dq_rms=0.488` |
+| `Mjlab-Locomotion-Crab-ThingDroid` | 광폭 횡개방 전방향 보행 (`CRAB_HOME_FRAME`) | `locomotion_crab/` (`model_2598.pt`) | 전 방향 `fall=0`, `Crab ±X +0.082/-0.089 m/s`, 정지 `dq_rms=0.015` |
 | `Mjlab-Recovery-HermitCrab-ThingDroid` | `HOME_FRAME` 전도 복구 (`Flat` 별칭 호환) | `recovery_hermit_crab/` (`model_1999.pt`) | 5버킷 평균 `91.9~92.5%`, `palm=0` |
 | `Mjlab-Recovery-Spider-ThingDroid` | `SPIDER_HOME_FRAME` 전도 복구 | `recovery_spider/` (`model_2598.pt`) | 5버킷 평균 `81.2%` (`wrist_back 100%`), `palm=0` |
 | `Mjlab-Recovery-Crab-ThingDroid` | `CRAB_HOME_FRAME` 전도 복구 | `recovery_crab/` (`model_1999.pt`) | 5버킷 평균 **`96.2%`**, `dq_rms ≤ 0.010`, `palm=0` |
@@ -67,27 +67,28 @@ uv sync --project thingdroid/thingdroid_rl
 # 등록된 태스크 목록 확인
 uv run --project thingdroid/thingdroid_rl list-envs
 
-# 보행 / 복구 본학습 (2000 iter, 2048 envs, scratch)
+# 보행 본학습 (제로베이스 단일 실행 2600 iter: 1800+ iter에서 정지 비율 25% 자동 진입)
 uv run --project thingdroid/thingdroid_rl train Mjlab-Locomotion-Spider-ThingDroid \
-  --env.scene.num-envs 2048 --agent.max-iterations 2000 --agent.save-interval 200
+  --env.scene.num-envs 2048 --agent.max-iterations 2600 --agent.save-interval 200
 
+# 복구 본학습 (2000 iter, 2048 envs, scratch)
 uv run --project thingdroid/thingdroid_rl train Mjlab-Recovery-Crab-ThingDroid \
   --env.scene.num-envs 2048 --agent.max-iterations 2000 --agent.save-interval 200
 
 # Stage 2 Warm-Start 재학습 (가중치·정규화기 계승 + 커리큘럼 step=0 리셋)
 THINGDROID_WARM_START=1 uv run --project thingdroid/thingdroid_rl train Mjlab-Locomotion-Spider-ThingDroid \
   --env.scene.num-envs 2048 --agent.resume True \
-  --agent.load-run <RUN_DIR> --agent.load-checkpoint model_1999.pt
+  --agent.load-run <RUN_DIR> --agent.load-checkpoint model_2997.pt
 
 # 호스트 모니터 MuJoCo 네이티브 뷰어 재생
 uv run --project thingdroid/thingdroid_rl play Mjlab-Locomotion-Spider-ThingDroid \
-  --checkpoint-file thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_1999.pt \
+  --checkpoint-file thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_2997.pt \
   --viewer native --num-envs 1
 
 # 정량 평가 (보행 9방향 / 복구 5버킷)
 uv run --project thingdroid/thingdroid_rl python thingdroid/thingdroid_rl/scripts/eval_checkpoint.py \
   --task Mjlab-Locomotion-Spider-ThingDroid --target all \
-  --checkpoint thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_1999.pt
+  --checkpoint thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_2997.pt
 
 uv run --project thingdroid/thingdroid_rl python thingdroid/thingdroid_rl/scripts/eval_recovery.py \
   --task Mjlab-Recovery-Crab-ThingDroid \

@@ -67,6 +67,6 @@ def make_spider_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 SpiderRlCfg = make_thingdroid_rl_cfg(
     experiment_name="thingdroid_spider",
     entropy_coef=0.005,
-    max_iterations=2000,
+    max_iterations=2600,
     save_interval=200,
 )

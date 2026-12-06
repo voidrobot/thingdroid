@@ -415,7 +415,7 @@ def make_hermit_crab_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
                         resampling_time_range=(5.0, 9.0),
                     ),
                     DiffDriveCommandStage(
-                        step=1999 * NUM_STEPS_PER_ENV,
+                        step=1800 * NUM_STEPS_PER_ENV,
                         forward_prob=0.25,
                         turn_pos_prob=0.125,
                         turn_neg_prob=0.125,
@@ -454,6 +454,6 @@ def make_hermit_crab_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 HermitCrabRlCfg = make_thingdroid_rl_cfg(
     experiment_name="thingdroid_hermit_crab",
     entropy_coef=0.005,
-    max_iterations=2000,
+    max_iterations=2600,
     save_interval=200,
 )
