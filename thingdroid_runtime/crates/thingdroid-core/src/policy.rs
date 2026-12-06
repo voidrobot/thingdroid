@@ -6,15 +6,21 @@ use std::sync::OnceLock;
 
 use ort::session::Session;
 use ort::value::TensorRef;
-use thingdroid_ipc::{GaitMode, NUM_JOINTS};
+use thingdroid_ipc::{CmdVel, GaitMode, NUM_JOINTS};
 use thiserror::Error;
 
 use crate::config::RuntimeConfig;
 use crate::hal::SensorFrame;
-use crate::stance::{LOCOMOTION_ACTION_SCALE, RECOVERY_ACTION_SCALE, default_joint_pos};
+use crate::stance::{
+    LOCOMOTION_ACTION_SCALE, RECOVERY_ACTION_SCALE, clamp_joint_targets, default_joint_pos,
+};
 
 pub const LOCOMOTION_OBS_DIM: usize = 71;
 pub const RECOVERY_OBS_DIM: usize = 66;
+
+/// Standing gate matching `thingdroid_rl/tasks/locomotion/gait_clock.py::gait_phase_obs`.
+const STANDING_LIN_THRESH: f64 = 0.02;
+const STANDING_ANG_THRESH: f64 = 0.15;
 
 static ORT_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 
@@ -30,26 +36,28 @@ pub enum PolicyError {
     NonFiniteAction,
 }
 
-fn find_ort_dylib() -> Option<PathBuf> {
+fn find_ort_dylib(configured: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = configured
+        && p.is_file()
+    {
+        return Some(p.to_path_buf());
+    }
     if let Ok(p) = std::env::var("ORT_DYLIB_PATH") {
         let pb = PathBuf::from(p);
         if pb.is_file() {
             return Some(pb);
         }
     }
-    let candidates = [
-        "thingdroid/thingdroid_rl/.venv/lib/python3.12/site-packages/onnxruntime/capi/libonnxruntime.so.1.32.0",
-        "../thingdroid_rl/.venv/lib/python3.12/site-packages/onnxruntime/capi/libonnxruntime.so.1.32.0",
+    for sys_path in [
         "/usr/local/lib/libonnxruntime.so",
         "/usr/lib/libonnxruntime.so",
-    ];
-    for c in candidates {
-        let pb = PathBuf::from(c);
+    ] {
+        let pb = PathBuf::from(sys_path);
         if pb.is_file() {
             return Some(pb);
         }
     }
-    // Also scan the venv capi directory for any `libonnxruntime.so*` version.
+    // Scan known `thingdroid_rl/.venv` locations relative to workspace or crate dir.
     for dir in [
         "thingdroid/thingdroid_rl/.venv/lib/python3.12/site-packages/onnxruntime/capi",
         "../thingdroid_rl/.venv/lib/python3.12/site-packages/onnxruntime/capi",
@@ -57,8 +65,10 @@ fn find_ort_dylib() -> Option<PathBuf> {
     ] {
         if let Ok(entries) = std::fs::read_dir(dir) {
             for e in entries.flatten() {
-                let name = e.file_name();
-                if name.to_string_lossy().starts_with("libonnxruntime.so") {
+                if e.file_name()
+                    .to_string_lossy()
+                    .starts_with("libonnxruntime.so")
+                {
                     return Some(e.path());
                 }
             }
@@ -67,10 +77,10 @@ fn find_ort_dylib() -> Option<PathBuf> {
     None
 }
 
-pub fn ensure_ort_initialized() -> Result<(), PolicyError> {
+pub fn ensure_ort_initialized(configured: Option<&Path>) -> Result<(), PolicyError> {
     let res = ORT_INIT.get_or_init(|| {
-        let dylib = find_ort_dylib().ok_or_else(|| {
-            "libonnxruntime.so not found; set ORT_DYLIB_PATH or sync thingdroid_rl/.venv"
+        let dylib = find_ort_dylib(configured).ok_or_else(|| {
+            "libonnxruntime.so not found; set ort_dylib_path, ORT_DYLIB_PATH, or sync thingdroid_rl/.venv"
                 .to_string()
         })?;
         ort::init_from(&dylib)
@@ -88,7 +98,7 @@ pub trait PolicyEvaluator: Send {
         gait: GaitMode,
         sensors: &SensorFrame,
         last_action: &[f64; NUM_JOINTS],
-        cmd_vel: [f64; 3],
+        cmd_vel: CmdVel,
         phase_rad: f64,
     ) -> Result<([f64; NUM_JOINTS], [f64; NUM_JOINTS]), PolicyError>;
 
@@ -98,6 +108,87 @@ pub trait PolicyEvaluator: Send {
         sensors: &SensorFrame,
         last_action: &[f64; NUM_JOINTS],
     ) -> Result<([f64; NUM_JOINTS], [f64; NUM_JOINTS]), PolicyError>;
+}
+
+/// Compute `(sin, cos)` gait phase with exact standing gate matching `thingdroid_rl`.
+pub fn gait_phase_obs(cmd_vel: CmdVel, phase_rad: f64) -> (f64, f64) {
+    let is_moving = cmd_vel.vx.hypot(cmd_vel.vy) > STANDING_LIN_THRESH
+        || cmd_vel.wz.abs() > STANDING_ANG_THRESH;
+    if is_moving {
+        (phase_rad.sin(), phase_rad.cos())
+    } else {
+        (0.0, 1.0)
+    }
+}
+
+fn fill_proprio_prefix(
+    buf: &mut [f32],
+    gait: GaitMode,
+    sensors: &SensorFrame,
+    last_action: &[f64; NUM_JOINTS],
+) {
+    let default_q = default_joint_pos(gait);
+    // [0..3] base_ang_vel
+    buf[0] = sensors.gyro[0] as f32;
+    buf[1] = sensors.gyro[1] as f32;
+    buf[2] = sensors.gyro[2] as f32;
+    // [3..6] projected_gravity
+    buf[3] = sensors.projected_gravity[0] as f32;
+    buf[4] = sensors.projected_gravity[1] as f32;
+    buf[5] = sensors.projected_gravity[2] as f32;
+    // [6..26] joint_pos_rel
+    for i in 0..NUM_JOINTS {
+        buf[6 + i] = (sensors.positions[i] - default_q[i]) as f32;
+    }
+    // [26..46] joint_vel_rel
+    for i in 0..NUM_JOINTS {
+        buf[26 + i] = sensors.velocities[i] as f32;
+    }
+    // [46..66] last_action
+    for i in 0..NUM_JOINTS {
+        buf[46 + i] = last_action[i] as f32;
+    }
+}
+
+pub fn build_locomotion_obs(
+    buf: &mut [f32; LOCOMOTION_OBS_DIM],
+    gait: GaitMode,
+    sensors: &SensorFrame,
+    last_action: &[f64; NUM_JOINTS],
+    cmd_vel: CmdVel,
+    phase_rad: f64,
+) {
+    fill_proprio_prefix(buf, gait, sensors, last_action);
+    // [66..69] command (vx, vy, wz)
+    buf[66] = cmd_vel.vx as f32;
+    buf[67] = cmd_vel.vy as f32;
+    buf[68] = cmd_vel.wz as f32;
+    // [69..71] gait phase (sin, cos) with standing gate
+    let (s, c) = gait_phase_obs(cmd_vel, phase_rad);
+    buf[69] = s as f32;
+    buf[70] = c as f32;
+}
+
+pub fn build_recovery_obs(
+    buf: &mut [f32; RECOVERY_OBS_DIM],
+    gait: GaitMode,
+    sensors: &SensorFrame,
+    last_action: &[f64; NUM_JOINTS],
+) {
+    fill_proprio_prefix(buf, gait, sensors, last_action);
+}
+
+pub fn scale_and_clamp_targets(
+    default_q: &[f64; NUM_JOINTS],
+    action: &[f64; NUM_JOINTS],
+    scale: f64,
+) -> [f64; NUM_JOINTS] {
+    let mut targets = [0.0; NUM_JOINTS];
+    for i in 0..NUM_JOINTS {
+        targets[i] = default_q[i] + scale * action[i];
+    }
+    clamp_joint_targets(&mut targets);
+    targets
 }
 
 /// Preloaded ONNX sessions for all 3 locomotion and 3 recovery policies.
@@ -110,10 +201,10 @@ pub struct OnnxPolicyBank {
 
 impl OnnxPolicyBank {
     pub fn load(cfg: &RuntimeConfig) -> Result<Self, PolicyError> {
-        ensure_ort_initialized()?;
+        ensure_ort_initialized(cfg.ort_dylib_path.as_deref())?;
         let mut locomotion = HashMap::new();
         let mut recovery = HashMap::new();
-        for gait in [GaitMode::HermitCrab, GaitMode::Spider, GaitMode::Crab] {
+        for gait in GaitMode::ALL {
             locomotion.insert(gait, load_session(&cfg.locomotion_onnx(gait))?);
             recovery.insert(gait, load_session(&cfg.recovery_onnx(gait))?);
         }
@@ -125,35 +216,6 @@ impl OnnxPolicyBank {
         })
     }
 
-    fn fill_proprio_prefix(
-        buf: &mut [f32],
-        gait: GaitMode,
-        sensors: &SensorFrame,
-        last_action: &[f64; NUM_JOINTS],
-    ) {
-        let default_q = default_joint_pos(gait);
-        // [0..3] base_ang_vel
-        buf[0] = sensors.gyro[0] as f32;
-        buf[1] = sensors.gyro[1] as f32;
-        buf[2] = sensors.gyro[2] as f32;
-        // [3..6] projected_gravity
-        buf[3] = sensors.projected_gravity[0] as f32;
-        buf[4] = sensors.projected_gravity[1] as f32;
-        buf[5] = sensors.projected_gravity[2] as f32;
-        // [6..26] joint_pos_rel
-        for i in 0..NUM_JOINTS {
-            buf[6 + i] = (sensors.positions[i] - default_q[i]) as f32;
-        }
-        // [26..46] joint_vel_rel
-        for i in 0..NUM_JOINTS {
-            buf[26 + i] = sensors.velocities[i] as f32;
-        }
-        // [46..66] last_action
-        for i in 0..NUM_JOINTS {
-            buf[46 + i] = last_action[i] as f32;
-        }
-    }
-
     fn run_session(session: &mut Session, obs: &[f32]) -> Result<[f64; NUM_JOINTS], PolicyError> {
         let input = TensorRef::from_array_view(([1usize, obs.len()], obs))
             .map_err(|e| PolicyError::Infer(e.to_string()))?;
@@ -163,9 +225,9 @@ impl OnnxPolicyBank {
         let (_, slice) = outputs[0]
             .try_extract_tensor::<f32>()
             .map_err(|e| PolicyError::Infer(e.to_string()))?;
-        if slice.len() < NUM_JOINTS {
+        if slice.len() != NUM_JOINTS {
             return Err(PolicyError::Infer(format!(
-                "expected {NUM_JOINTS} action outputs, got {}",
+                "expected exactly {NUM_JOINTS} action outputs, got {}",
                 slice.len()
             )));
         }
@@ -182,12 +244,6 @@ impl OnnxPolicyBank {
 }
 
 fn load_session(path: &Path) -> Result<Session, PolicyError> {
-    if !path.is_file() {
-        return Err(PolicyError::Load {
-            path: path.to_path_buf(),
-            msg: "file does not exist".into(),
-        });
-    }
     Session::builder()
         .and_then(|b| b.with_intra_threads(1))
         .and_then(|b| b.commit_from_file(path))
@@ -203,27 +259,23 @@ impl PolicyEvaluator for OnnxPolicyBank {
         gait: GaitMode,
         sensors: &SensorFrame,
         last_action: &[f64; NUM_JOINTS],
-        cmd_vel: [f64; 3],
+        cmd_vel: CmdVel,
         phase_rad: f64,
     ) -> Result<([f64; NUM_JOINTS], [f64; NUM_JOINTS]), PolicyError> {
-        Self::fill_proprio_prefix(&mut self.loco_buf, gait, sensors, last_action);
-        // [66..69] command (vx, vy, wz)
-        self.loco_buf[66] = cmd_vel[0] as f32;
-        self.loco_buf[67] = cmd_vel[1] as f32;
-        self.loco_buf[68] = cmd_vel[2] as f32;
-        // [69..71] gait phase (sin, cos)
-        self.loco_buf[69] = phase_rad.sin() as f32;
-        self.loco_buf[70] = phase_rad.cos() as f32;
-
+        build_locomotion_obs(
+            &mut self.loco_buf,
+            gait,
+            sensors,
+            last_action,
+            cmd_vel,
+            phase_rad,
+        );
         let session = self.locomotion.get_mut(&gait).ok_or_else(|| {
             PolicyError::Infer(format!("missing locomotion session for {gait:?}"))
         })?;
         let action = Self::run_session(session, &self.loco_buf)?;
-        let default_q = default_joint_pos(gait);
-        let mut targets = [0.0; NUM_JOINTS];
-        for i in 0..NUM_JOINTS {
-            targets[i] = default_q[i] + LOCOMOTION_ACTION_SCALE * action[i];
-        }
+        let targets =
+            scale_and_clamp_targets(default_joint_pos(gait), &action, LOCOMOTION_ACTION_SCALE);
         Ok((action, targets))
     }
 
@@ -233,17 +285,14 @@ impl PolicyEvaluator for OnnxPolicyBank {
         sensors: &SensorFrame,
         last_action: &[f64; NUM_JOINTS],
     ) -> Result<([f64; NUM_JOINTS], [f64; NUM_JOINTS]), PolicyError> {
-        Self::fill_proprio_prefix(&mut self.rec_buf, gait, sensors, last_action);
+        build_recovery_obs(&mut self.rec_buf, gait, sensors, last_action);
         let session = self
             .recovery
             .get_mut(&gait)
             .ok_or_else(|| PolicyError::Infer(format!("missing recovery session for {gait:?}")))?;
         let action = Self::run_session(session, &self.rec_buf)?;
-        let default_q = default_joint_pos(gait);
-        let mut targets = [0.0; NUM_JOINTS];
-        for i in 0..NUM_JOINTS {
-            targets[i] = default_q[i] + RECOVERY_ACTION_SCALE * action[i];
-        }
+        let targets =
+            scale_and_clamp_targets(default_joint_pos(gait), &action, RECOVERY_ACTION_SCALE);
         Ok((action, targets))
     }
 }
@@ -258,7 +307,7 @@ impl PolicyEvaluator for ZeroPolicyEvaluator {
         gait: GaitMode,
         _sensors: &SensorFrame,
         _last_action: &[f64; NUM_JOINTS],
-        _cmd_vel: [f64; 3],
+        _cmd_vel: CmdVel,
         _phase_rad: f64,
     ) -> Result<([f64; NUM_JOINTS], [f64; NUM_JOINTS]), PolicyError> {
         Ok(([0.0; NUM_JOINTS], *default_joint_pos(gait)))
@@ -277,7 +326,67 @@ impl PolicyEvaluator for ZeroPolicyEvaluator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stance::{FLAT_PALM_Q, target_projected_gravity};
+    use crate::stance::{FLAT_PALM_Q, Q_MAX, Q_MIN, Q_TARGET_MARGIN_RAD, target_projected_gravity};
+
+    #[test]
+    fn observation_packing_standing_gate_and_joint_clamping() {
+        let sensors = SensorFrame {
+            positions: FLAT_PALM_Q,
+            velocities: [0.25; NUM_JOINTS],
+            gyro: [0.1, -0.2, 0.3],
+            projected_gravity: target_projected_gravity(GaitMode::Spider),
+            fault_flags: 0,
+        };
+        let last_act = [0.5; NUM_JOINTS];
+        let mut loco = [0.0f32; LOCOMOTION_OBS_DIM];
+
+        // Standing command -> gait phase must be fixed at [0.0, 1.0].
+        build_locomotion_obs(
+            &mut loco,
+            GaitMode::Spider,
+            &sensors,
+            &last_act,
+            CmdVel::default(),
+            1.23,
+        );
+        assert_eq!(loco[69], 0.0);
+        assert_eq!(loco[70], 1.0);
+        assert!((loco[0] - 0.1).abs() < 1e-6);
+        assert!((loco[26] - 0.25).abs() < 1e-6);
+        assert!((loco[46] - 0.5).abs() < 1e-6);
+
+        // Moving command -> gait phase uses (sin, cos).
+        let moving = CmdVel {
+            vx: 0.0,
+            vy: 0.1,
+            wz: 0.0,
+            seq: 1,
+        };
+        build_locomotion_obs(
+            &mut loco,
+            GaitMode::Spider,
+            &sensors,
+            &last_act,
+            moving,
+            1.23,
+        );
+        assert!((loco[69] - 1.23_f32.sin()).abs() < 1e-5);
+        assert!((loco[70] - 1.23_f32.cos()).abs() < 1e-5);
+
+        // Extreme actions must clamp to canonical [Q_MIN - margin, Q_MAX + margin].
+        let extreme_hi = [100.0; NUM_JOINTS];
+        let clamped_hi =
+            scale_and_clamp_targets(default_joint_pos(GaitMode::Spider), &extreme_hi, 0.5);
+        for i in 0..NUM_JOINTS {
+            assert!((clamped_hi[i] - (Q_MAX[i] + Q_TARGET_MARGIN_RAD)).abs() < 1e-9);
+        }
+        let extreme_lo = [-100.0; NUM_JOINTS];
+        let clamped_lo =
+            scale_and_clamp_targets(default_joint_pos(GaitMode::Spider), &extreme_lo, 0.5);
+        for i in 0..NUM_JOINTS {
+            assert!((clamped_lo[i] - (Q_MIN[i] - Q_TARGET_MARGIN_RAD)).abs() < 1e-9);
+        }
+    }
 
     #[test]
     fn onnx_policy_bank_infers_all_6_stage1_checkpoints() {
@@ -285,7 +394,7 @@ mod tests {
         let cfg = RuntimeConfig::load(&cfg_path).expect("load default.toml");
         let mut bank = OnnxPolicyBank::load(&cfg).expect("load all 6 ONNX models");
 
-        for gait in [GaitMode::HermitCrab, GaitMode::Spider, GaitMode::Crab] {
+        for gait in GaitMode::ALL {
             let s = SensorFrame {
                 positions: FLAT_PALM_Q,
                 velocities: [0.0; NUM_JOINTS],
@@ -293,17 +402,33 @@ mod tests {
                 projected_gravity: target_projected_gravity(gait),
                 fault_flags: 0,
             };
+            let cmd = CmdVel {
+                vx: 0.0,
+                vy: 0.1,
+                wz: 0.0,
+                seq: 1,
+            };
             let (act_l, tgt_l) = bank
-                .infer_locomotion(gait, &s, &[0.0; NUM_JOINTS], [0.0, 0.1, 0.0], 0.5)
+                .infer_locomotion(gait, &s, &[0.0; NUM_JOINTS], cmd, 0.5)
                 .expect("locomotion inference");
             assert!(act_l.iter().all(|v| v.is_finite()));
-            assert!(tgt_l.iter().all(|v| v.is_finite()));
+            for i in 0..NUM_JOINTS {
+                assert!(
+                    tgt_l[i] >= Q_MIN[i] - Q_TARGET_MARGIN_RAD
+                        && tgt_l[i] <= Q_MAX[i] + Q_TARGET_MARGIN_RAD
+                );
+            }
 
             let (act_r, tgt_r) = bank
                 .infer_recovery(gait, &s, &[0.0; NUM_JOINTS])
                 .expect("recovery inference");
             assert!(act_r.iter().all(|v| v.is_finite()));
-            assert!(tgt_r.iter().all(|v| v.is_finite()));
+            for i in 0..NUM_JOINTS {
+                assert!(
+                    tgt_r[i] >= Q_MIN[i] - Q_TARGET_MARGIN_RAD
+                        && tgt_r[i] <= Q_MAX[i] + Q_TARGET_MARGIN_RAD
+                );
+            }
         }
     }
 }

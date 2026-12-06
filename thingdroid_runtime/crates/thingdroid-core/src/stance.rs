@@ -1,10 +1,22 @@
-//! Canonical 20-DOF stance joint positions and projected gravity vectors matching `thingdroid_rl`.
+//! Canonical 20-DOF stance joint positions, limits, and gravity vectors matching `thingdroid_rl`.
 
 use thingdroid_ipc::{GaitMode, NUM_JOINTS};
 
 pub const LOCOMOTION_ACTION_SCALE: f64 = 0.5;
 pub const RECOVERY_ACTION_SCALE: f64 = 1.5;
 pub const GAIT_FREQ_HZ: f64 = 1.2;
+
+/// Physical 20-DOF joint lower/upper limits (rad) from `thingdroid_right.xml`.
+pub const Q_MIN: [f64; NUM_JOINTS] = [
+    -0.0349, -1.6581, -0.1745, -0.1745, -0.3840, -0.0698, -0.1745, -0.1745, -1.1345, -0.0698,
+    -0.1745, -0.1745, -1.3090, -0.0698, -0.1745, -0.1745, -1.3090, -0.0698, -0.1745, -0.1745,
+];
+use std::f64::consts::FRAC_PI_2;
+
+pub const Q_MAX: [f64; NUM_JOINTS] = [
+    1.6581, 1.6581, 1.3090, 1.3963, 1.3090, FRAC_PI_2, 1.3963, 1.3963, 1.1345, FRAC_PI_2, 1.3963,
+    1.3963, 0.3840, FRAC_PI_2, 1.3963, 1.3963, 0.4363, FRAC_PI_2, 1.3963, 1.3963,
+];
 
 /// `HOME_FRAME` (HermitCrab differential-drive stance).
 pub const HERMIT_CRAB_Q: [f64; NUM_JOINTS] = [
@@ -46,12 +58,54 @@ pub fn target_projected_gravity(gait: GaitMode) -> [f64; 3] {
     }
 }
 
+/// Virtual-spring overshoot margin (rad) beyond physical joint stops `[Q_MIN, Q_MAX]`.
+///
+/// OpMode 5 P-only control computes `duty = (q_target - q) * kp * error_gain`;
+/// clamping `q_target` strictly to `[Q_MIN, Q_MAX]` zeroes out pushing/bracing torque
+/// at joint stops. A 1.0 rad margin preserves full trained policy authority while
+/// bounding pathological outputs.
+pub const Q_TARGET_MARGIN_RAD: f64 = 1.0;
+
+/// Clamp joint targets to physical joint limits plus virtual-spring margin.
+pub fn clamp_joint_targets(targets: &mut [f64; NUM_JOINTS]) {
+    for i in 0..NUM_JOINTS {
+        targets[i] = targets[i].clamp(
+            Q_MIN[i] - Q_TARGET_MARGIN_RAD,
+            Q_MAX[i] + Q_TARGET_MARGIN_RAD,
+        );
+    }
+}
+
 /// Cosine similarity between current `projected_gravity` and the gait's upright target.
 pub fn gravity_cos_sim(current: [f64; 3], gait: GaitMode) -> f64 {
+    if !current.iter().all(|v| v.is_finite()) {
+        return -1.0;
+    }
     let tgt = target_projected_gravity(gait);
     let norm = (current[0] * current[0] + current[1] * current[1] + current[2] * current[2]).sqrt();
     if !norm.is_finite() || norm < 1e-8 {
         return -1.0;
     }
     (current[0] * tgt[0] + current[1] * tgt[1] + current[2] * tgt[2]) / norm
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gravity_cos_sim_handles_valid_and_invalid_inputs() {
+        for gait in GaitMode::ALL {
+            let g = target_projected_gravity(gait);
+            assert!((gravity_cos_sim(g, gait) - 1.0).abs() < 1e-5);
+            assert!(
+                (gravity_cos_sim([g[0] * 2.0, g[1] * 2.0, g[2] * 2.0], gait) - 1.0).abs() < 1e-5
+            );
+        }
+        assert_eq!(gravity_cos_sim([0.0, 0.0, 0.0], GaitMode::Spider), -1.0);
+        assert_eq!(
+            gravity_cos_sim([f64::NAN, 0.0, -1.0], GaitMode::Spider),
+            -1.0
+        );
+    }
 }

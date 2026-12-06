@@ -7,14 +7,16 @@ use thingdroid_ipc::{CmdVel, FallStatus, GaitMode, ModeCommand, NUM_JOINTS, Stat
 
 use crate::hal::{ActuatorCmd, SensorFrame};
 use crate::policy::PolicyEvaluator;
-use crate::stance::{GAIT_FREQ_HZ, default_joint_pos, gravity_cos_sim};
+use crate::stance::{FLAT_PALM_Q, GAIT_FREQ_HZ, default_joint_pos, gravity_cos_sim};
 
 pub const RAMP_DURATION_S: f64 = 1.5;
 pub const RECOVERY_TIMEOUT_S: f64 = 6.0;
 pub const RECOVERY_SETTLE_HOLD_S: f64 = 0.5;
 pub const RECOVERY_MAX_ATTEMPTS: u8 = 3;
-pub const HANDOFF_COS_SIM_MIN: f64 = 0.96;
-pub const HANDOFF_DQ_RMS_MAX: f64 = 0.85;
+pub const FALLEN_LIMP_DWELL_S: f64 = 0.5;
+pub const FALLD_BOOT_GRACE_S: f64 = 5.0;
+pub const HANDOFF_COS_SIM_MIN: f64 = 0.92;
+pub const HANDOFF_QRMS_MAX: f64 = 0.70;
 pub const UPRIGHT_STAND_COS_MIN: f64 = 0.90;
 pub const UPRIGHT_STAND_QRMS_MAX: f64 = 0.45;
 
@@ -56,7 +58,6 @@ pub enum RobotState {
         phase_rad: f64,
     },
     Transitioning {
-        from: GaitMode,
         to: GaitMode,
         start_q: [f64; NUM_JOINTS],
         elapsed_s: f64,
@@ -64,6 +65,7 @@ pub enum RobotState {
     FallenLimp {
         gait: GaitMode,
         attempts: u8,
+        dwell_s: f64,
     },
     Recovering {
         gait: GaitMode,
@@ -100,6 +102,17 @@ pub struct StateMachine {
     cfg: FsmConfig,
     state: RobotState,
     last_action: [f64; NUM_JOINTS],
+    last_finite_q: [f64; NUM_JOINTS],
+    ever_saw_falld: bool,
+    boot_elapsed_s: f64,
+}
+
+struct TickCtx<'a> {
+    dt_s: f64,
+    sensors: &'a SensorFrame,
+    cmd_vel: CmdVel,
+    mode_cmd: Option<ModeCommand>,
+    fall: FallStatus,
 }
 
 impl StateMachine {
@@ -110,6 +123,9 @@ impl StateMachine {
             },
             cfg,
             last_action: [0.0; NUM_JOINTS],
+            last_finite_q: FLAT_PALM_Q,
+            ever_saw_falld: false,
+            boot_elapsed_s: 0.0,
         }
     }
 
@@ -141,11 +157,15 @@ impl StateMachine {
         }
     }
 
-    pub fn fault_reason(&self) -> Option<String> {
+    pub fn fault_reason(&self) -> Option<&FaultReason> {
         match &self.state {
-            RobotState::Fault { reason, .. } => Some(reason.to_string()),
+            RobotState::Fault { reason, .. } => Some(reason),
             _ => None,
         }
+    }
+
+    pub fn last_finite_positions(&self) -> [f64; NUM_JOINTS] {
+        self.last_finite_q
     }
 
     pub fn enter_fault(&mut self, reason: FaultReason) {
@@ -154,9 +174,242 @@ impl StateMachine {
         self.state = RobotState::Fault { gait, reason };
     }
 
+    pub fn clear_fault_to_idle(&mut self) {
+        if let RobotState::Fault { gait, .. } = self.state {
+            self.last_action = [0.0; NUM_JOINTS];
+            self.state = RobotState::IdleLimp { gait };
+        }
+    }
+
+    fn limp_cmd(&self, q: [f64; NUM_JOINTS]) -> ActuatorCmd {
+        ActuatorCmd::limp(q, self.cfg.kp, self.cfg.max_current_a)
+    }
+
+    fn active_cmd(&self, targets: [f64; NUM_JOINTS]) -> ActuatorCmd {
+        ActuatorCmd {
+            targets,
+            kp: self.cfg.kp,
+            max_current_a: self.cfg.max_current_a,
+            torque_enabled: true,
+        }
+    }
+
+    fn tick_ramp(
+        &mut self,
+        gait: GaitMode,
+        start_q: [f64; NUM_JOINTS],
+        elapsed_s: f64,
+        dt_s: f64,
+        is_transition: bool,
+    ) -> ActuatorCmd {
+        let next_t = elapsed_s + dt_s;
+        let alpha = (next_t / RAMP_DURATION_S).clamp(0.0, 1.0);
+        let targets = lerp_joints(&start_q, default_joint_pos(gait), alpha);
+        if alpha >= 1.0 {
+            self.last_action = [0.0; NUM_JOINTS];
+            self.state = RobotState::Walking {
+                gait,
+                phase_rad: 0.0,
+            };
+        } else if is_transition {
+            self.state = RobotState::Transitioning {
+                to: gait,
+                start_q,
+                elapsed_s: next_t,
+            };
+        } else {
+            self.state = RobotState::StandingUp {
+                gait,
+                start_q,
+                elapsed_s: next_t,
+            };
+        }
+        self.active_cmd(targets)
+    }
+
+    fn tick_idle_limp(
+        &mut self,
+        mut gait: GaitMode,
+        sensors: &SensorFrame,
+        mode_cmd: Option<ModeCommand>,
+    ) -> ActuatorCmd {
+        if let Some(ModeCommand::SetGait { gait: next }) = mode_cmd {
+            gait = next;
+            self.state = RobotState::IdleLimp { gait };
+        }
+        if matches!(mode_cmd, Some(ModeCommand::Stand | ModeCommand::Recover)) {
+            self.last_action = [0.0; NUM_JOINTS];
+            let cos_g = gravity_cos_sim(sensors.projected_gravity, gait);
+            let q_rms = joint_rms(&sensors.positions, default_joint_pos(gait));
+            if matches!(mode_cmd, Some(ModeCommand::Stand))
+                && cos_g >= UPRIGHT_STAND_COS_MIN
+                && q_rms <= UPRIGHT_STAND_QRMS_MAX
+            {
+                self.state = RobotState::StandingUp {
+                    gait,
+                    start_q: sensors.positions,
+                    elapsed_s: 0.0,
+                };
+            } else {
+                // Flat palm-down boot pose (q=0) or collapsed pose -> stand via recovery ONNX.
+                self.state = RobotState::Recovering {
+                    gait,
+                    elapsed_s: 0.0,
+                    hold_s: 0.0,
+                    attempts: 0,
+                };
+            }
+        }
+        self.limp_cmd(sensors.positions)
+    }
+
+    fn tick_walking(
+        &mut self,
+        gait: GaitMode,
+        phase_rad: f64,
+        ctx: &TickCtx<'_>,
+        policies: &mut dyn PolicyEvaluator,
+    ) -> ActuatorCmd {
+        if let Some(ModeCommand::SetGait { gait: next }) = ctx.mode_cmd
+            && next != gait
+        {
+            self.last_action = [0.0; NUM_JOINTS];
+            self.state = RobotState::Transitioning {
+                to: next,
+                start_q: ctx.sensors.positions,
+                elapsed_s: 0.0,
+            };
+            return self.active_cmd(ctx.sensors.positions);
+        }
+        if matches!(ctx.mode_cmd, Some(ModeCommand::Recover)) {
+            self.last_action = [0.0; NUM_JOINTS];
+            self.state = RobotState::Recovering {
+                gait,
+                elapsed_s: 0.0,
+                hold_s: 0.0,
+                attempts: 0,
+            };
+            return self.limp_cmd(ctx.sensors.positions);
+        }
+
+        let next_phase = (phase_rad + TAU * GAIT_FREQ_HZ * ctx.dt_s) % TAU;
+        match policies.infer_locomotion(
+            gait,
+            ctx.sensors,
+            &self.last_action,
+            ctx.cmd_vel,
+            next_phase,
+        ) {
+            Ok((action, targets)) => {
+                self.last_action = action;
+                self.state = RobotState::Walking {
+                    gait,
+                    phase_rad: next_phase,
+                };
+                self.active_cmd(targets)
+            }
+            Err(e) => {
+                self.enter_fault(FaultReason::PolicyError(e.to_string()));
+                self.limp_cmd(ctx.sensors.positions)
+            }
+        }
+    }
+
+    fn tick_fallen_limp(
+        &mut self,
+        mut gait: GaitMode,
+        attempts: u8,
+        dwell_s: f64,
+        ctx: &TickCtx<'_>,
+    ) -> ActuatorCmd {
+        let next_dwell = dwell_s + ctx.dt_s;
+        if let Some(ModeCommand::SetGait { gait: next }) = ctx.mode_cmd {
+            gait = next;
+        }
+        let manual_trigger = matches!(
+            ctx.mode_cmd,
+            Some(ModeCommand::Recover | ModeCommand::Stand)
+        );
+        let auto_trigger = self.cfg.auto_recover && next_dwell >= FALLEN_LIMP_DWELL_S;
+        if ctx.fall.landed && (manual_trigger || auto_trigger) {
+            self.last_action = [0.0; NUM_JOINTS];
+            self.state = RobotState::Recovering {
+                gait,
+                elapsed_s: 0.0,
+                hold_s: 0.0,
+                attempts,
+            };
+        } else {
+            self.state = RobotState::FallenLimp {
+                gait,
+                attempts,
+                dwell_s: next_dwell,
+            };
+        }
+        self.limp_cmd(ctx.sensors.positions)
+    }
+
+    fn tick_recovering(
+        &mut self,
+        gait: GaitMode,
+        elapsed_s: f64,
+        hold_s: f64,
+        attempts: u8,
+        ctx: &TickCtx<'_>,
+        policies: &mut dyn PolicyEvaluator,
+    ) -> ActuatorCmd {
+        let next_t = elapsed_s + ctx.dt_s;
+        let cos_g = gravity_cos_sim(ctx.sensors.projected_gravity, gait);
+        let q_rms = joint_rms(&ctx.sensors.positions, default_joint_pos(gait));
+        let settled = !ctx.fall.fallen && cos_g >= HANDOFF_COS_SIM_MIN && q_rms <= HANDOFF_QRMS_MAX;
+        let next_hold = if settled { hold_s + ctx.dt_s } else { 0.0 };
+
+        if next_hold >= RECOVERY_SETTLE_HOLD_S {
+            self.last_action = [0.0; NUM_JOINTS];
+            self.state = RobotState::Walking {
+                gait,
+                phase_rad: 0.0,
+            };
+            // Hold current joint positions on the single handoff tick so there is no step jump.
+            return self.active_cmd(ctx.sensors.positions);
+        }
+
+        if next_t >= RECOVERY_TIMEOUT_S {
+            let next_attempts = attempts + 1;
+            if next_attempts >= RECOVERY_MAX_ATTEMPTS {
+                self.enter_fault(FaultReason::RecoveryFailed);
+            } else {
+                self.last_action = [0.0; NUM_JOINTS];
+                self.state = RobotState::FallenLimp {
+                    gait,
+                    attempts: next_attempts,
+                    dwell_s: 0.0,
+                };
+            }
+            return self.limp_cmd(ctx.sensors.positions);
+        }
+
+        match policies.infer_recovery(gait, ctx.sensors, &self.last_action) {
+            Ok((action, targets)) => {
+                self.last_action = action;
+                self.state = RobotState::Recovering {
+                    gait,
+                    elapsed_s: next_t,
+                    hold_s: next_hold,
+                    attempts,
+                };
+                self.active_cmd(targets)
+            }
+            Err(e) => {
+                self.enter_fault(FaultReason::PolicyError(e.to_string()));
+                self.limp_cmd(ctx.sensors.positions)
+            }
+        }
+    }
+
     /// Execute one deterministic 50 Hz tick.
     ///
-    /// `fall_status`: `None` indicates `thingdroid-falld` timed out -> immediate `Fault`.
+    /// `fall_status`: `None` indicates `thingdroid-falld` has not published within its watchdog.
     pub fn tick(
         &mut self,
         dt: Duration,
@@ -167,19 +420,28 @@ impl StateMachine {
         policies: &mut dyn PolicyEvaluator,
     ) -> ActuatorCmd {
         let dt_s = dt.as_secs_f64();
-
-        // 1. Hard safety invariants: NaN check and E-Stop override everything.
-        if !sensors.is_finite()
-            || !cmd_vel.vx.is_finite()
-            || !cmd_vel.vy.is_finite()
-            || !cmd_vel.wz.is_finite()
-        {
-            self.enter_fault(FaultReason::NonFiniteData);
-            return ActuatorCmd::limp(sensors.positions, self.cfg.kp, self.cfg.max_current_a);
+        self.boot_elapsed_s += dt_s;
+        if fall_status.is_some() {
+            self.ever_saw_falld = true;
         }
+
+        // 1. Hard safety invariants: NaN/Inf check, hardware fault flags, and E-Stop override everything.
+        if !sensors.is_finite() || !cmd_vel.is_finite() {
+            self.enter_fault(FaultReason::NonFiniteData);
+            return self.limp_cmd(self.last_finite_q);
+        }
+        self.last_finite_q = sensors.positions;
+
         if matches!(mode_cmd, Some(ModeCommand::EStop)) {
             self.enter_fault(FaultReason::EStop);
-            return ActuatorCmd::limp(sensors.positions, self.cfg.kp, self.cfg.max_current_a);
+            return self.limp_cmd(sensors.positions);
+        }
+        if sensors.fault_flags != 0 {
+            self.enter_fault(FaultReason::HalError(format!(
+                "sensor_fault_flags=0x{:08x}",
+                sensors.fault_flags
+            )));
+            return self.limp_cmd(sensors.positions);
         }
 
         // 2. Fault state is strictly latched until explicit ResetFault.
@@ -189,13 +451,25 @@ impl StateMachine {
                 self.last_action = [0.0; NUM_JOINTS];
                 self.state = RobotState::IdleLimp { gait: g };
             }
-            return ActuatorCmd::limp(sensors.positions, self.cfg.kp, self.cfg.max_current_a);
+            return self.limp_cmd(sensors.positions);
         }
 
         // 3. Independent fall-detector Fail-Safe watchdog (Option 1 invariant).
+        // Allow bounded boot grace in IdleLimp before `falld` connects for the first time.
         let Some(fall) = fall_status else {
+            let in_boot_grace = matches!(self.state, RobotState::IdleLimp { .. })
+                && !self.ever_saw_falld
+                && self.boot_elapsed_s <= FALLD_BOOT_GRACE_S
+                && !matches!(mode_cmd, Some(ModeCommand::Stand | ModeCommand::Recover));
+            if in_boot_grace {
+                if let Some(ModeCommand::SetGait { gait: next }) = mode_cmd {
+                    self.state = RobotState::IdleLimp { gait: next };
+                }
+                return self.limp_cmd(sensors.positions);
+            }
+            self.ever_saw_falld = true;
             self.enter_fault(FaultReason::FallDetectorTimeout);
-            return ActuatorCmd::limp(sensors.positions, self.cfg.kp, self.cfg.max_current_a);
+            return self.limp_cmd(sensors.positions);
         };
 
         // 4. Global Limp command from any non-Fault state.
@@ -203,7 +477,7 @@ impl StateMachine {
             let gait = self.gait();
             self.last_action = [0.0; NUM_JOINTS];
             self.state = RobotState::IdleLimp { gait };
-            return ActuatorCmd::limp(sensors.positions, self.cfg.kp, self.cfg.max_current_a);
+            return self.limp_cmd(sensors.positions);
         }
 
         // 5. External fall event from `thingdroid-falld` during active upright states.
@@ -217,255 +491,49 @@ impl StateMachine {
         {
             let gait = self.gait();
             self.last_action = [0.0; NUM_JOINTS];
-            self.state = RobotState::FallenLimp { gait, attempts: 0 };
-            return ActuatorCmd::limp(sensors.positions, self.cfg.kp, self.cfg.max_current_a);
+            self.state = RobotState::FallenLimp {
+                gait,
+                attempts: 0,
+                dwell_s: 0.0,
+            };
+            return self.limp_cmd(sensors.positions);
         }
 
         // 6. Per-state transitions and command generation.
+        let ctx = TickCtx {
+            dt_s,
+            sensors,
+            cmd_vel,
+            mode_cmd,
+            fall,
+        };
         match self.state.clone() {
-            RobotState::IdleLimp { mut gait } => {
-                if let Some(ModeCommand::SetGait { gait: next }) = mode_cmd {
-                    gait = next;
-                    self.state = RobotState::IdleLimp { gait };
-                }
-                if matches!(mode_cmd, Some(ModeCommand::Stand | ModeCommand::Recover)) {
-                    self.last_action = [0.0; NUM_JOINTS];
-                    let cos_g = gravity_cos_sim(sensors.projected_gravity, gait);
-                    let q_rms = joint_rms(&sensors.positions, default_joint_pos(gait));
-                    if matches!(mode_cmd, Some(ModeCommand::Stand))
-                        && cos_g >= UPRIGHT_STAND_COS_MIN
-                        && q_rms <= UPRIGHT_STAND_QRMS_MAX
-                    {
-                        self.state = RobotState::StandingUp {
-                            gait,
-                            start_q: sensors.positions,
-                            elapsed_s: 0.0,
-                        };
-                    } else {
-                        // Flat palm-down boot pose (q=0) or collapsed pose -> stand via recovery ONNX.
-                        self.state = RobotState::Recovering {
-                            gait,
-                            elapsed_s: 0.0,
-                            hold_s: 0.0,
-                            attempts: 0,
-                        };
-                    }
-                }
-                ActuatorCmd::limp(sensors.positions, self.cfg.kp, self.cfg.max_current_a)
-            }
-
+            RobotState::IdleLimp { gait } => self.tick_idle_limp(gait, sensors, mode_cmd),
             RobotState::StandingUp {
                 gait,
                 start_q,
                 elapsed_s,
-            } => {
-                let next_t = elapsed_s + dt_s;
-                let alpha = (next_t / RAMP_DURATION_S).clamp(0.0, 1.0);
-                let target_q = default_joint_pos(gait);
-                let targets = lerp_joints(&start_q, target_q, alpha);
-                if alpha >= 1.0 {
-                    self.last_action = [0.0; NUM_JOINTS];
-                    self.state = RobotState::Walking {
-                        gait,
-                        phase_rad: 0.0,
-                    };
-                } else {
-                    self.state = RobotState::StandingUp {
-                        gait,
-                        start_q,
-                        elapsed_s: next_t,
-                    };
-                }
-                ActuatorCmd {
-                    targets,
-                    kp: self.cfg.kp,
-                    max_current_a: self.cfg.max_current_a,
-                    torque_enabled: true,
-                }
-            }
-
+            } => self.tick_ramp(gait, start_q, elapsed_s, dt_s, false),
             RobotState::Walking { gait, phase_rad } => {
-                if let Some(ModeCommand::SetGait { gait: next }) = mode_cmd
-                    && next != gait
-                {
-                    self.last_action = [0.0; NUM_JOINTS];
-                    self.state = RobotState::Transitioning {
-                        from: gait,
-                        to: next,
-                        start_q: sensors.positions,
-                        elapsed_s: 0.0,
-                    };
-                    return ActuatorCmd {
-                        targets: sensors.positions,
-                        kp: self.cfg.kp,
-                        max_current_a: self.cfg.max_current_a,
-                        torque_enabled: true,
-                    };
-                }
-                if matches!(mode_cmd, Some(ModeCommand::Recover)) {
-                    self.last_action = [0.0; NUM_JOINTS];
-                    self.state = RobotState::Recovering {
-                        gait,
-                        elapsed_s: 0.0,
-                        hold_s: 0.0,
-                        attempts: 0,
-                    };
-                    return ActuatorCmd::limp(
-                        sensors.positions,
-                        self.cfg.kp,
-                        self.cfg.max_current_a,
-                    );
-                }
-
-                let next_phase = (phase_rad + TAU * GAIT_FREQ_HZ * dt_s) % TAU;
-                let cmd_arr = [cmd_vel.vx, cmd_vel.vy, cmd_vel.wz];
-                match policies.infer_locomotion(
-                    gait,
-                    sensors,
-                    &self.last_action,
-                    cmd_arr,
-                    next_phase,
-                ) {
-                    Ok((action, targets)) => {
-                        self.last_action = action;
-                        self.state = RobotState::Walking {
-                            gait,
-                            phase_rad: next_phase,
-                        };
-                        ActuatorCmd {
-                            targets,
-                            kp: self.cfg.kp,
-                            max_current_a: self.cfg.max_current_a,
-                            torque_enabled: true,
-                        }
-                    }
-                    Err(e) => {
-                        self.enter_fault(FaultReason::PolicyError(e.to_string()));
-                        ActuatorCmd::limp(sensors.positions, self.cfg.kp, self.cfg.max_current_a)
-                    }
-                }
+                self.tick_walking(gait, phase_rad, &ctx, policies)
             }
-
             RobotState::Transitioning {
-                from,
                 to,
                 start_q,
                 elapsed_s,
-            } => {
-                let next_t = elapsed_s + dt_s;
-                let alpha = (next_t / RAMP_DURATION_S).clamp(0.0, 1.0);
-                let targets = lerp_joints(&start_q, default_joint_pos(to), alpha);
-                if alpha >= 1.0 {
-                    self.last_action = [0.0; NUM_JOINTS];
-                    self.state = RobotState::Walking {
-                        gait: to,
-                        phase_rad: 0.0,
-                    };
-                } else {
-                    self.state = RobotState::Transitioning {
-                        from,
-                        to,
-                        start_q,
-                        elapsed_s: next_t,
-                    };
-                }
-                ActuatorCmd {
-                    targets,
-                    kp: self.cfg.kp,
-                    max_current_a: self.cfg.max_current_a,
-                    torque_enabled: true,
-                }
-            }
-
-            RobotState::FallenLimp { mut gait, attempts } => {
-                if let Some(ModeCommand::SetGait { gait: next }) = mode_cmd {
-                    gait = next;
-                    self.state = RobotState::FallenLimp { gait, attempts };
-                }
-                let trigger = matches!(mode_cmd, Some(ModeCommand::Recover | ModeCommand::Stand))
-                    || self.cfg.auto_recover;
-                if fall.landed && trigger {
-                    self.last_action = [0.0; NUM_JOINTS];
-                    self.state = RobotState::Recovering {
-                        gait,
-                        elapsed_s: 0.0,
-                        hold_s: 0.0,
-                        attempts,
-                    };
-                }
-                ActuatorCmd::limp(sensors.positions, self.cfg.kp, self.cfg.max_current_a)
-            }
-
+            } => self.tick_ramp(to, start_q, elapsed_s, dt_s, true),
+            RobotState::FallenLimp {
+                gait,
+                attempts,
+                dwell_s,
+            } => self.tick_fallen_limp(gait, attempts, dwell_s, &ctx),
             RobotState::Recovering {
                 gait,
                 elapsed_s,
                 hold_s,
                 attempts,
-            } => {
-                let next_t = elapsed_s + dt_s;
-                let cos_g = gravity_cos_sim(sensors.projected_gravity, gait);
-                let dq_rms = rms(&sensors.velocities);
-                let settled = cos_g >= HANDOFF_COS_SIM_MIN && dq_rms <= HANDOFF_DQ_RMS_MAX;
-                let next_hold = if settled { hold_s + dt_s } else { 0.0 };
-
-                if next_hold >= RECOVERY_SETTLE_HOLD_S {
-                    self.last_action = [0.0; NUM_JOINTS];
-                    self.state = RobotState::Walking {
-                        gait,
-                        phase_rad: 0.0,
-                    };
-                    return ActuatorCmd {
-                        targets: *default_joint_pos(gait),
-                        kp: self.cfg.kp,
-                        max_current_a: self.cfg.max_current_a,
-                        torque_enabled: true,
-                    };
-                }
-
-                if next_t >= RECOVERY_TIMEOUT_S {
-                    let next_attempts = attempts + 1;
-                    if next_attempts >= RECOVERY_MAX_ATTEMPTS {
-                        self.enter_fault(FaultReason::RecoveryFailed);
-                    } else {
-                        self.last_action = [0.0; NUM_JOINTS];
-                        self.state = RobotState::FallenLimp {
-                            gait,
-                            attempts: next_attempts,
-                        };
-                    }
-                    return ActuatorCmd::limp(
-                        sensors.positions,
-                        self.cfg.kp,
-                        self.cfg.max_current_a,
-                    );
-                }
-
-                match policies.infer_recovery(gait, sensors, &self.last_action) {
-                    Ok((action, targets)) => {
-                        self.last_action = action;
-                        self.state = RobotState::Recovering {
-                            gait,
-                            elapsed_s: next_t,
-                            hold_s: next_hold,
-                            attempts,
-                        };
-                        ActuatorCmd {
-                            targets,
-                            kp: self.cfg.kp,
-                            max_current_a: self.cfg.max_current_a,
-                            torque_enabled: true,
-                        }
-                    }
-                    Err(e) => {
-                        self.enter_fault(FaultReason::PolicyError(e.to_string()));
-                        ActuatorCmd::limp(sensors.positions, self.cfg.kp, self.cfg.max_current_a)
-                    }
-                }
-            }
-
-            RobotState::Fault { .. } => {
-                ActuatorCmd::limp(sensors.positions, self.cfg.kp, self.cfg.max_current_a)
-            }
+            } => self.tick_recovering(gait, elapsed_s, hold_s, attempts, &ctx, policies),
+            RobotState::Fault { .. } => unreachable!("Fault state handled before dispatch"),
         }
     }
 }
@@ -490,11 +558,6 @@ fn joint_rms(a: &[f64; NUM_JOINTS], b: &[f64; NUM_JOINTS]) -> f64 {
     (sum / NUM_JOINTS as f64).sqrt()
 }
 
-fn rms(v: &[f64; NUM_JOINTS]) -> f64 {
-    let sum: f64 = v.iter().map(|x| x * x).sum();
-    (sum / NUM_JOINTS as f64).sqrt()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,6 +575,16 @@ mod tests {
         })
     }
 
+    fn upright_spider() -> SensorFrame {
+        SensorFrame {
+            positions: SPIDER_Q,
+            velocities: [0.0; NUM_JOINTS],
+            gyro: [0.0; 3],
+            projected_gravity: SPIDER_GRAV,
+            fault_flags: 0,
+        }
+    }
+
     #[test]
     fn default_gait_is_spider_and_flat_palm_stand_uses_recovery() {
         let mut fsm = StateMachine::new(FsmConfig::default());
@@ -525,7 +598,6 @@ mod tests {
             .step(&ActuatorCmd::limp(hal.positions, 600, 0.8))
             .unwrap();
 
-        // Stand from flat palm q=0 enters Recovering(Spider)
         let _ = fsm.tick(
             dt,
             &s,
@@ -537,14 +609,7 @@ mod tests {
         assert_eq!(fsm.state_name(), StateName::Recovering);
         assert_eq!(fsm.gait(), GaitMode::Spider);
 
-        // Simulate upright settling for 0.5s -> hands off to Walking(Spider)
-        let upright_sensors = SensorFrame {
-            positions: SPIDER_Q,
-            velocities: [0.0; NUM_JOINTS],
-            gyro: [0.0; 3],
-            projected_gravity: SPIDER_GRAV,
-            fault_flags: 0,
-        };
+        let upright_sensors = upright_spider();
         for _ in 0..30 {
             let _ = fsm.tick(
                 dt,
@@ -560,19 +625,12 @@ mod tests {
     }
 
     #[test]
-    fn gait_switch_transitions_cleanly_to_crab_and_hermit_crab() {
+    fn gait_switch_transitions_cleanly_to_crab_and_limp_drops_to_idle() {
         let mut fsm = StateMachine::new(FsmConfig::default());
         let mut pol = ZeroPolicyEvaluator;
         let dt = Duration::from_millis(20);
-        let upright = SensorFrame {
-            positions: SPIDER_Q,
-            velocities: [0.0; NUM_JOINTS],
-            gyro: [0.0; 3],
-            projected_gravity: SPIDER_GRAV,
-            fault_flags: 0,
-        };
+        let upright = upright_spider();
 
-        // Already upright -> StandingUp -> Walking
         let _ = fsm.tick(
             dt,
             &upright,
@@ -587,7 +645,6 @@ mod tests {
         }
         assert_eq!(fsm.state_name(), StateName::Walking);
 
-        // Switch Spider -> Crab
         let _ = fsm.tick(
             dt,
             &upright,
@@ -605,6 +662,17 @@ mod tests {
         }
         assert_eq!(fsm.state_name(), StateName::Walking);
         assert_eq!(fsm.gait(), GaitMode::Crab);
+
+        let cmd = fsm.tick(
+            dt,
+            &upright,
+            CmdVel::default(),
+            Some(ModeCommand::Limp),
+            ok_fall(),
+            &mut pol,
+        );
+        assert_eq!(fsm.state_name(), StateName::IdleLimp);
+        assert!(!cmd.torque_enabled);
     }
 
     #[test]
@@ -612,15 +680,8 @@ mod tests {
         let mut fsm = StateMachine::new(FsmConfig::default());
         let mut pol = ZeroPolicyEvaluator;
         let dt = Duration::from_millis(20);
-        let upright = SensorFrame {
-            positions: SPIDER_Q,
-            velocities: [0.0; NUM_JOINTS],
-            gyro: [0.0; 3],
-            projected_gravity: SPIDER_GRAV,
-            fault_flags: 0,
-        };
+        let upright = upright_spider();
 
-        // Enter StandingUp
         let _ = fsm.tick(
             dt,
             &upright,
@@ -629,7 +690,6 @@ mod tests {
             ok_fall(),
             &mut pol,
         );
-        // External fall event -> FallenLimp with torque OFF
         let fallen = Some(FallStatus {
             fallen: true,
             landed: false,
@@ -641,13 +701,11 @@ mod tests {
         assert_eq!(fsm.state_name(), StateName::FallenLimp);
         assert!(!cmd.torque_enabled);
 
-        // Missing fall_status (watchdog timeout) -> Fault(FallDetectorTimeout)
         let cmd = fsm.tick(dt, &upright, CmdVel::default(), None, None, &mut pol);
         assert_eq!(fsm.state_name(), StateName::Fault);
-        assert_eq!(fsm.fault_reason().as_deref(), Some("fall_detector_timeout"));
+        assert_eq!(fsm.fault_reason(), Some(&FaultReason::FallDetectorTimeout));
         assert!(!cmd.torque_enabled);
 
-        // Stand is ignored while latched in Fault
         let _ = fsm.tick(
             dt,
             &upright,
@@ -658,7 +716,6 @@ mod tests {
         );
         assert_eq!(fsm.state_name(), StateName::Fault);
 
-        // Explicit ResetFault clears to IdleLimp
         let _ = fsm.tick(
             dt,
             &upright,
@@ -668,6 +725,152 @@ mod tests {
             &mut pol,
         );
         assert_eq!(fsm.state_name(), StateName::IdleLimp);
+    }
+
+    #[test]
+    fn non_finite_sensor_faults_with_finite_limp_targets() {
+        let mut fsm = StateMachine::new(FsmConfig::default());
+        let mut pol = ZeroPolicyEvaluator;
+        let dt = Duration::from_millis(20);
+        let mut bad = upright_spider();
+        bad.positions[3] = f64::NAN;
+
+        let cmd = fsm.tick(dt, &bad, CmdVel::default(), None, ok_fall(), &mut pol);
+        assert_eq!(fsm.state_name(), StateName::Fault);
+        assert_eq!(fsm.fault_reason(), Some(&FaultReason::NonFiniteData));
+        assert!(!cmd.torque_enabled);
+        assert!(cmd.targets.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn sensor_fault_flags_and_estop_latch_fault() {
+        let mut fsm = StateMachine::new(FsmConfig::default());
+        let mut pol = ZeroPolicyEvaluator;
+        let dt = Duration::from_millis(20);
+
+        let mut flagged = upright_spider();
+        flagged.fault_flags = 0x04;
+        let cmd = fsm.tick(dt, &flagged, CmdVel::default(), None, ok_fall(), &mut pol);
+        assert_eq!(fsm.state_name(), StateName::Fault);
+        assert!(matches!(fsm.fault_reason(), Some(FaultReason::HalError(_))));
+        assert!(!cmd.torque_enabled);
+
+        // Reset, then trigger EStop
+        let _ = fsm.tick(
+            dt,
+            &upright_spider(),
+            CmdVel::default(),
+            Some(ModeCommand::ResetFault),
+            ok_fall(),
+            &mut pol,
+        );
+        let cmd = fsm.tick(
+            dt,
+            &upright_spider(),
+            CmdVel::default(),
+            Some(ModeCommand::EStop),
+            ok_fall(),
+            &mut pol,
+        );
+        assert_eq!(fsm.state_name(), StateName::Fault);
+        assert_eq!(fsm.fault_reason(), Some(&FaultReason::EStop));
+        assert!(!cmd.torque_enabled);
+    }
+
+    #[test]
+    fn fallen_limp_enforces_dwell_and_recovery_exhausts_3_attempts() {
+        let mut fsm = StateMachine::new(FsmConfig::default());
+        let mut pol = ZeroPolicyEvaluator;
+        let dt = Duration::from_millis(20);
+        let tilted = SensorFrame {
+            positions: FLAT_PALM_Q,
+            velocities: [0.0; NUM_JOINTS],
+            gyro: [0.0; 3],
+            projected_gravity: [1.0, 0.0, 0.0],
+            fault_flags: 0,
+        };
+        let landed_fallen = Some(FallStatus {
+            fallen: true,
+            landed: true,
+            cos_g: 0.0,
+            gyro_norm: 0.0,
+            seq: 1,
+        });
+
+        // Stand from flat palm -> Recovering (attempt 0)
+        let _ = fsm.tick(
+            dt,
+            &tilted,
+            CmdVel::default(),
+            Some(ModeCommand::Stand),
+            landed_fallen,
+            &mut pol,
+        );
+        assert_eq!(fsm.state_name(), StateName::Recovering);
+
+        // Exhaust attempt 0 (6.0s -> 301 ticks at 20ms to cross float boundary) -> FallenLimp(attempts=1)
+        for _ in 0..301 {
+            let _ = fsm.tick(
+                dt,
+                &tilted,
+                CmdVel::default(),
+                None,
+                landed_fallen,
+                &mut pol,
+            );
+        }
+        assert_eq!(fsm.state_name(), StateName::FallenLimp);
+
+        // Must stay in FallenLimp during 0.5s dwell (e.g. after 10 ticks = 0.2s)
+        for _ in 0..10 {
+            let _ = fsm.tick(
+                dt,
+                &tilted,
+                CmdVel::default(),
+                None,
+                landed_fallen,
+                &mut pol,
+            );
+        }
+        assert_eq!(fsm.state_name(), StateName::FallenLimp);
+
+        // After remaining dwell -> auto-triggers attempt 1, then attempt 2 -> RecoveryFailed
+        for _ in 0..700 {
+            let _ = fsm.tick(
+                dt,
+                &tilted,
+                CmdVel::default(),
+                None,
+                landed_fallen,
+                &mut pol,
+            );
+            if fsm.state_name() == StateName::Fault {
+                break;
+            }
+        }
+        assert_eq!(fsm.state_name(), StateName::Fault);
+        assert_eq!(fsm.fault_reason(), Some(&FaultReason::RecoveryFailed));
+    }
+
+    #[test]
+    fn boot_grace_expires_when_falld_never_connects() {
+        let mut fsm = StateMachine::new(FsmConfig::default());
+        let mut pol = ZeroPolicyEvaluator;
+        let dt = Duration::from_millis(100);
+        let upright = upright_spider();
+
+        // Within 5s grace in IdleLimp -> stays IdleLimp
+        for _ in 0..40 {
+            let _ = fsm.tick(dt, &upright, CmdVel::default(), None, None, &mut pol);
+        }
+        assert_eq!(fsm.state_name(), StateName::IdleLimp);
+
+        // Past 5s grace -> latches FallDetectorTimeout
+        for _ in 0..15 {
+            let _ = fsm.tick(dt, &upright, CmdVel::default(), None, None, &mut pol);
+        }
+        assert_eq!(fsm.state_name(), StateName::Fault);
+        assert_eq!(fsm.fault_reason(), Some(&FaultReason::FallDetectorTimeout));
     }
 
     #[test]

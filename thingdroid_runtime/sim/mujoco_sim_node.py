@@ -2,7 +2,8 @@
 """MuJoCo Simulator Node for `thingdroid_runtime` (Zenoh HAL RPC backend).
 
 Implements `td/hal/hello` and `td/hal/step` (50 Hz = 4 x 0.005s substeps) using
-ThingDroid's canonical `scene.xml` and XC330-T288-T OpMode 5 electromechanical model.
+ThingDroid's canonical `scene.xml` and XC330-T288-T OpMode 5 electromechanical model
+loaded directly from `xc330_provisional.json` (SSOT).
 Spawns in the canonical flat palm-down pose (all fingers spread at q = 0, z = 0.055 m).
 """
 
@@ -12,9 +13,9 @@ import argparse
 import json
 import math
 import signal
-import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import mujoco
@@ -22,22 +23,44 @@ import mujoco.viewer
 import numpy as np
 import zenoh
 
-# XC330-T288-T Stage 1 BAM OpMode 5 parameters (matching `thingdroid_rl/actuator/xc330_bam.py`)
+from zenoh_common import (
+    DEFAULT_ENDPOINT,
+    KEY_HAL_HELLO,
+    KEY_HAL_STEP,
+    KEY_SIM_DISTURB,
+    open_zenoh_client,
+)
+
 VIN = 11.1
-KT = 1.520
-R_OHM = 13.875
 ERROR_GAIN = (4096.0 / (2.0 * math.pi)) / (128.0 * 885.0)
-LOAD_FRICTION_MOTOR = 0.228
-ARMATURE = 0.0018
-FRICTION_BASE = 0.0119
-FRICTION_VISCOUS = 0.0058
+TORQUE_LIMIT_NM = 1.22
 SIM_DT = 0.005
 DECIMATION = 4
 
-KEY_HAL_HELLO = "td/hal/hello"
-KEY_HAL_STEP = "td/hal/step"
-KEY_SIM_DISTURB = "td/sim/disturb"
-DEFAULT_ENDPOINT = "tcp/127.0.0.1:7447"
+
+@dataclass(frozen=True)
+class BamParams:
+    kt: float
+    r_ohm: float
+    armature: float
+    friction_base: float
+    friction_viscous: float
+    load_friction_motor: float
+    delay_substeps: int
+
+    @classmethod
+    def from_json(cls, path: Path) -> BamParams:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        delay_s = float(raw.get("command_delay", 0.010))
+        return cls(
+            kt=float(raw["kt"]),
+            r_ohm=float(raw["R"]),
+            armature=float(raw["armature"]),
+            friction_base=float(raw["friction_base"]),
+            friction_viscous=float(raw["friction_viscous"]),
+            load_friction_motor=float(raw["load_friction_motor"]),
+            delay_substeps=max(1, round(delay_s / SIM_DT)),
+        )
 
 
 def _quat_from_roll_pitch(roll_rad: float, pitch_rad: float) -> np.ndarray:
@@ -49,21 +72,31 @@ def _quat_from_roll_pitch(roll_rad: float, pitch_rad: float) -> np.ndarray:
 class MuJoCoSimNode:
     """Thread-safe CPU MuJoCo physics server with optional passive GUI viewer."""
 
-    def __init__(self, scene_xml: Path) -> None:
+    def __init__(self, scene_xml: Path, bam: BamParams) -> None:
+        self.bam = bam
         self.model = mujoco.MjModel.from_xml_path(str(scene_xml))
         self.model.opt.timestep = SIM_DT
+        self.model.opt.iterations = 20
+        self.model.opt.ls_iterations = 30
+
         # Convert scene.xml `<position>` actuators into direct-torque `<motor>` actuators
-        # so `_compute_opmode5_torque` drives the exact Stage 1 BAM electromechanical model.
+        # and clear position-domain ctrlrange / joint force clipping so negative torques
+        # are never silently clipped to joint rad limits (e.g. -0.0349 N·m).
         self.model.actuator_gaintype[:] = mujoco.mjtGain.mjGAIN_FIXED
         self.model.actuator_gainprm[:, 0] = 1.0
         self.model.actuator_biastype[:] = mujoco.mjtBias.mjBIAS_NONE
         self.model.actuator_biasprm[:] = 0.0
-        self.model.actuator_forcerange[:, 0] = -1.22
-        self.model.actuator_forcerange[:, 1] = 1.22
+        self.model.actuator_ctrllimited[:] = 0
+        self.model.actuator_ctrlrange[:, 0] = -TORQUE_LIMIT_NM
+        self.model.actuator_ctrlrange[:, 1] = TORQUE_LIMIT_NM
+        self.model.actuator_forcerange[:, 0] = -TORQUE_LIMIT_NM
+        self.model.actuator_forcerange[:, 1] = TORQUE_LIMIT_NM
+        self.model.jnt_actfrclimited[1:] = 0
+
         # Apply Stage 1 BAM gearbox inertia/friction and full tangential contact friction.
-        self.model.dof_armature[6:] = ARMATURE
-        self.model.dof_frictionloss[6:] = FRICTION_BASE
-        self.model.dof_damping[6:] = FRICTION_VISCOUS
+        self.model.dof_armature[6:] = bam.armature
+        self.model.dof_frictionloss[6:] = bam.friction_base
+        self.model.dof_damping[6:] = bam.friction_viscous
         for g_id in range(self.model.ngeom):
             name = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_GEOM, g_id) or ""
             if name.endswith("_tip_collision"):
@@ -77,7 +110,9 @@ class MuJoCoSimNode:
         self.root_body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "root_body")
         self.gyro_sensor_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "imu_ang_vel")
         self.lock = threading.Lock()
-        self._cmd_delay_buf: list[np.ndarray] = [np.zeros(20, dtype=np.float64) for _ in range(2)]
+        self._cmd_delay_buf: list[np.ndarray] = []
+        # 1-step joint velocity lag matching `thingdroid_rl` (`delay_min_lag=1, delay_max_lag=1`).
+        self._prev_velocities = np.zeros(20, dtype=np.float64)
         self.reset_flat_palm()
 
     def reset_flat_palm(self) -> None:
@@ -91,7 +126,10 @@ class MuJoCoSimNode:
             self.data.qpos[7:27] = np.clip(0.0, q_lo, q_hi)
             self.data.qvel[:] = 0.0
             self.data.ctrl[:] = 0.0
-            self._cmd_delay_buf = [self.data.qpos[7:27].copy() for _ in range(2)]
+            self._cmd_delay_buf = [
+                self.data.qpos[7:27].copy() for _ in range(self.bam.delay_substeps)
+            ]
+            self._prev_velocities = np.zeros(20, dtype=np.float64)
             mujoco.mj_forward(self.model, self.data)
 
     def knock_over(self, roll_deg: float, pitch_deg: float) -> None:
@@ -102,20 +140,32 @@ class MuJoCoSimNode:
                 math.radians(roll_deg), math.radians(pitch_deg)
             )
             self.data.qvel[0:6] = [0.0, 0.0, -0.2, 0.5, 0.5, 0.0]
+            self.data.qvel[6:] = 0.0
+            self._cmd_delay_buf = [
+                self.data.qpos[7:27].copy() for _ in range(self.bam.delay_substeps)
+            ]
+            self._prev_velocities = np.zeros(20, dtype=np.float64)
             mujoco.mj_forward(self.model, self.data)
 
     def _compute_opmode5_torque(
         self, q_target: np.ndarray, q: np.ndarray, dq: np.ndarray, kp: float, max_current_a: float
     ) -> np.ndarray:
         duty = (q_target - q) * kp * ERROR_GAIN
-        back_emf = KT * dq
-        i_drop = R_OHM * max_current_a
+        back_emf = self.bam.kt * dq
+        i_drop = self.bam.r_ohm * max_current_a
         duty = np.clip(duty, (back_emf - i_drop) / VIN, (back_emf + i_drop) / VIN)
         duty = np.clip(duty, -1.0, 1.0)
-        raw_torque = KT * (VIN * duty - back_emf) / R_OHM
-        # Load-dependent Coulomb friction opposing dq (BAM m6 gearbox damping).
-        eff_torque = raw_torque - np.tanh(dq / 0.05) * LOAD_FRICTION_MOTOR * np.abs(raw_torque)
-        return np.clip(eff_torque, -1.22, 1.22)
+        raw_torque = np.clip(
+            self.bam.kt * (VIN * duty - back_emf) / self.bam.r_ohm,
+            -TORQUE_LIMIT_NM,
+            TORQUE_LIMIT_NM,
+        )
+        # Match BAM `stiff_frictionloss=True`: apply load-dependent Coulomb friction
+        # implicitly via MuJoCo's constraint solver (no explicit-Euler Nyquist chatter).
+        self.model.dof_frictionloss[6:] = (
+            self.bam.friction_base + self.bam.load_friction_motor * np.abs(raw_torque)
+        )
+        return raw_torque
 
     def step(self, targets: list[float], kp: int, max_current_a: float, torque_enabled: bool) -> dict:
         q_target = np.asarray(targets, dtype=np.float64)
@@ -130,11 +180,15 @@ class MuJoCoSimNode:
                         delayed_target, q, dq, float(kp), float(max_current_a)
                     )
                 else:
+                    self.model.dof_frictionloss[6:] = self.bam.friction_base
                     self.data.ctrl[:] = 0.0
                 mujoco.mj_step(self.model, self.data)
 
             positions = self.data.qpos[7:27].copy()
-            velocities = self.data.qvel[6:26].copy()
+            # Return 1-step lagged velocities (dq[t-1]) to match training contract.
+            lagged_velocities = self._prev_velocities.copy()
+            self._prev_velocities = self.data.qvel[6:26].copy()
+
             rot = self.data.xmat[self.root_body_id].reshape(3, 3)
             projected_gravity = rot.T @ np.array([0.0, 0.0, -1.0], dtype=np.float64)
             if self.gyro_sensor_id >= 0:
@@ -145,24 +199,11 @@ class MuJoCoSimNode:
 
         return {
             "positions": positions.tolist(),
-            "velocities": velocities.tolist(),
+            "velocities": lagged_velocities.tolist(),
             "gyro": gyro.tolist(),
             "projected_gravity": projected_gravity.tolist(),
             "fault_flags": 0,
         }
-
-
-def _open_zenoh_client(endpoint: str) -> zenoh.Session:
-    cfg = zenoh.Config()
-    cfg.insert_json5("mode", '"client"')
-    cfg.insert_json5("scouting/multicast/enabled", "false")
-    cfg.insert_json5("connect/endpoints", json.dumps([endpoint]))
-    while True:
-        try:
-            return zenoh.open(cfg)
-        except Exception as exc:
-            print(f"[mujoco_sim_node] waiting for zenoh hub at {endpoint}: {exc}", flush=True)
-            time.sleep(0.3)
 
 
 def main() -> None:
@@ -173,16 +214,28 @@ def main() -> None:
         "--scene-xml",
         default="thingdroid/thingdroid_rl/src/thingdroid_rl/robot/allegro_v6/scene.xml",
     )
+    parser.add_argument(
+        "--bam-json",
+        default="thingdroid/thingdroid_rl/src/thingdroid_rl/actuator/params/xc330_provisional.json",
+    )
     args = parser.parse_args()
 
     scene_path = Path(args.scene_xml).resolve()
+    bam_path = Path(args.bam_json).resolve()
     if not scene_path.is_file():
         raise FileNotFoundError(f"Missing scene XML: {scene_path}")
+    if not bam_path.is_file():
+        raise FileNotFoundError(f"Missing BAM params JSON: {bam_path}")
 
-    sim = MuJoCoSimNode(scene_path)
-    print(f"[mujoco_sim_node] loaded {scene_path} (flat palm q=0, z=0.055)", flush=True)
+    bam = BamParams.from_json(bam_path)
+    sim = MuJoCoSimNode(scene_path, bam)
+    print(
+        f"[mujoco_sim_node] loaded {scene_path.name} + {bam_path.name} "
+        f"(armature={bam.armature:.5f}, delay={bam.delay_substeps} substeps)",
+        flush=True,
+    )
 
-    session = _open_zenoh_client(args.zenoh_endpoint)
+    session = open_zenoh_client(args.zenoh_endpoint, "mujoco_sim_node")
     print(f"[mujoco_sim_node] connected to zenoh hub {args.zenoh_endpoint}", flush=True)
 
     def _on_hello(query: zenoh.Query) -> None:

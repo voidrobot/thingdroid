@@ -7,52 +7,76 @@ Launches:
   3. `thingdroid-falld` (independent fall/landing detector node)
 
 Then publishes scripted fake teleop commands over Zenoh (`td/cmd/vel`, `td/cmd/mode`,
-`td/sim/disturb`) and asserts every state transition and Fail-Safe watchdog invariant.
+`td/sim/disturb`) and asserts every state transition, continuous walking stability,
+intermediate transition/fall states, and Fail-Safe watchdog invariants.
 """
 
 from __future__ import annotations
 
 import argparse
+import collections
 import json
 import os
 import signal
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
 
 import zenoh
 
+from zenoh_common import (
+    KEY_CMD_MODE,
+    KEY_CMD_VEL,
+    KEY_SAFETY_FALL,
+    KEY_SIM_DISTURB,
+    KEY_STATE,
+    open_zenoh_client,
+)
+
 ENDPOINT = "tcp/127.0.0.1:7448"
-KEY_CMD_VEL = "td/cmd/vel"
-KEY_CMD_MODE = "td/cmd/mode"
-KEY_STATE = "td/state"
-KEY_SIM_DISTURB = "td/sim/disturb"
 
 
-def _spawn_group(cmd: list[str], env: dict[str, str]) -> subprocess.Popen:
-    return subprocess.Popen(
-        cmd,
-        env=env,
-        start_new_session=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
+class ManagedProcess:
+    """Subprocess in its own OS session group with a background pipe-draining thread."""
 
+    def __init__(self, name: str, cmd: list[str], env: dict[str, str]) -> None:
+        self.name = name
+        self.tail: collections.deque[str] = collections.deque(maxlen=40)
+        self.proc = subprocess.Popen(
+            cmd,
+            env=env,
+            start_new_session=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        self._reader = threading.Thread(target=self._drain, daemon=True)
+        self._reader.start()
 
-def _kill_group(proc: subprocess.Popen | None) -> None:
-    if proc is None or proc.poll() is not None:
-        return
-    try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    try:
-        proc.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        pass
+    def _drain(self) -> None:
+        assert self.proc.stdout is not None
+        for line in self.proc.stdout:
+            self.tail.append(line.rstrip())
+
+    def assert_alive(self) -> None:
+        rc = self.proc.poll()
+        if rc is not None:
+            logs = "\n".join(self.tail)
+            raise RuntimeError(f"Child '{self.name}' exited early with code {rc}:\n{logs}")
+
+    def kill(self) -> None:
+        if self.proc.poll() is not None:
+            return
+        try:
+            os.killpg(os.getpgid(self.proc.pid), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            self.proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def main() -> None:
@@ -60,7 +84,7 @@ def main() -> None:
     parser.add_argument("--headless", action="store_true", help="Run MuJoCo without GUI.")
     args = parser.parse_args()
 
-    ws = Path("/home/void/workspace/thingdroid_workspace")
+    ws = Path(__file__).resolve().parents[3]
     rt_bin = ws / "thingdroid/thingdroid_runtime/target/debug"
     robotd_bin = rt_bin / "thingdroid-robotd"
     falld_bin = rt_bin / "thingdroid-falld"
@@ -70,14 +94,20 @@ def main() -> None:
     env = os.environ.copy()
     env.setdefault("RUST_LOG", "info")
 
-    robotd = None
-    sim_proc = None
-    falld = None
-    session = None
+    robotd: ManagedProcess | None = None
+    sim_proc: ManagedProcess | None = None
+    falld: ManagedProcess | None = None
+    session: zenoh.Session | None = None
+
+    def _handle_sigterm(signum, _frame) -> None:
+        raise KeyboardInterrupt(f"Received signal {signum}")
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
 
     try:
         print("[E2E] 1/9 Launching thingdroid-robotd, mujoco_sim_node, and thingdroid-falld...", flush=True)
-        robotd = _spawn_group(
+        robotd = ManagedProcess(
+            "robotd",
             [
                 str(robotd_bin),
                 "--backend",
@@ -89,7 +119,7 @@ def main() -> None:
             ],
             env,
         )
-        time.sleep(0.8)
+        time.sleep(0.5)
 
         sim_cmd = [
             "uv",
@@ -105,25 +135,14 @@ def main() -> None:
         ]
         if args.headless:
             sim_cmd.append("--headless")
-        sim_proc = _spawn_group(sim_cmd, env)
+        sim_proc = ManagedProcess("mujoco_sim_node", sim_cmd, env)
+        falld = ManagedProcess("falld", [str(falld_bin), "--zenoh-endpoint", ENDPOINT], env)
 
-        falld = _spawn_group([str(falld_bin), "--zenoh-endpoint", ENDPOINT], env)
-
-        # Connect E2E controller as Zenoh client
-        zcfg = zenoh.Config()
-        zcfg.insert_json5("mode", '"client"')
-        zcfg.insert_json5("scouting/multicast/enabled", "false")
-        zcfg.insert_json5("connect/endpoints", json.dumps([ENDPOINT]))
-        for _ in range(30):
-            try:
-                session = zenoh.open(zcfg)
-                break
-            except Exception:
-                time.sleep(0.3)
-        if session is None:
-            raise RuntimeError("Failed to connect E2E zenoh client")
+        session = open_zenoh_client(ENDPOINT, "e2e", max_attempts=30)
 
         latest_state: dict = {}
+        state_history: list[tuple[str, str]] = []
+        last_fall_at: float = 0.0
         state_lock = threading.Lock()
 
         def _on_state(sample: zenoh.Sample) -> None:
@@ -131,8 +150,17 @@ def main() -> None:
             data = json.loads(bytes(sample.payload).decode("utf-8"))
             with state_lock:
                 latest_state = data
+                pair = (str(data.get("state")), str(data.get("gait")))
+                if not state_history or state_history[-1] != pair:
+                    state_history.append(pair)
 
-        sub = session.declare_subscriber(KEY_STATE, _on_state)
+        def _on_fall(_sample: zenoh.Sample) -> None:
+            nonlocal last_fall_at
+            with state_lock:
+                last_fall_at = time.monotonic()
+
+        sub_state = session.declare_subscriber(KEY_STATE, _on_state)
+        sub_fall = session.declare_subscriber(KEY_SAFETY_FALL, _on_fall)
         pub_vel = session.declare_publisher(KEY_CMD_VEL)
         pub_mode = session.declare_publisher(KEY_CMD_MODE)
         pub_disturb = session.declare_publisher(KEY_SIM_DISTURB)
@@ -141,9 +169,17 @@ def main() -> None:
             with state_lock:
                 return dict(latest_state)
 
-        def wait_for(pred, timeout_s: float, label: str) -> dict:
+        def check_children(expect_falld: bool = True) -> None:
+            assert robotd is not None and sim_proc is not None
+            robotd.assert_alive()
+            sim_proc.assert_alive()
+            if expect_falld and falld is not None:
+                falld.assert_alive()
+
+        def wait_for(pred, timeout_s: float, label: str, expect_falld: bool = True) -> dict:
             t0 = time.monotonic()
             while time.monotonic() - t0 < timeout_s:
+                check_children(expect_falld=expect_falld)
                 st = get_state()
                 if st and pred(st):
                     print(
@@ -154,14 +190,30 @@ def main() -> None:
                 time.sleep(0.05)
             raise AssertionError(f"Timeout waiting for {label}; last_state={get_state()}")
 
+        def wait_falld_ready(after_t: float, timeout_s: float = 5.0) -> None:
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < timeout_s:
+                check_children(expect_falld=True)
+                with state_lock:
+                    if last_fall_at > after_t:
+                        return
+                time.sleep(0.05)
+            raise AssertionError("Timeout waiting for thingdroid-falld heartbeat")
+
         def send_mode(payload: dict) -> None:
             pub_mode.put(json.dumps(payload).encode("utf-8"))
 
-        def drive(vx: float, vy: float, wz: float, duration_s: float, label: str) -> None:
+        def drive(vx: float, vy: float, wz: float, duration_s: float, expected_gait: str, label: str) -> None:
             print(f"  [DRIVE] {label}: vx={vx:+.2f}, vy={vy:+.2f}, wz={wz:+.2f} ({duration_s:.1f}s)", flush=True)
             t0 = time.monotonic()
             seq = 0
             while time.monotonic() - t0 < duration_s:
+                check_children(expect_falld=True)
+                st = get_state()
+                if st.get("state") != "walking" or st.get("gait") != expected_gait:
+                    raise AssertionError(
+                        f"Robot left Walking({expected_gait}) during '{label}': {st}"
+                    )
                 seq += 1
                 pub_vel.put(json.dumps({"vx": vx, "vy": vy, "wz": wz, "seq": seq}).encode("utf-8"))
                 time.sleep(0.05)
@@ -172,7 +224,8 @@ def main() -> None:
             timeout_s=20.0,
             label="Scenario 1: Boot IdleLimp (Spider default, flat palm)",
         )
-        time.sleep(0.8)
+        wait_falld_ready(0.0)
+        time.sleep(0.5)
 
         # Scenario 2: Stand from flat palm -> Recovering(Spider) -> Walking(Spider)
         send_mode({"type": "stand"})
@@ -183,38 +236,52 @@ def main() -> None:
             label="Scenario 2b: Autonomous stand-up -> Walking(Spider)",
         )
 
-        # Scenario 3: Spider omnidirectional driving
-        drive(0.0, 0.12, 0.0, 2.0, "Spider Forward +Y")
-        drive(0.0, -0.10, 0.0, 1.5, "Spider Backward -Y")
-        drive(0.10, 0.0, 0.0, 1.5, "Spider Crab +X")
-        drive(-0.10, 0.0, 0.0, 1.5, "Spider Crab -X")
-        drive(0.0, 0.0, 0.45, 1.5, "Spider Turn +Z")
-        drive(0.0, 0.0, 0.0, 0.8, "Spider Stop")
+        # Scenario 3: Spider omnidirectional driving (asserts continuous Walking(spider))
+        drive(0.0, 0.12, 0.0, 2.0, "spider", "Spider Forward +Y")
+        drive(0.0, 0.0, 0.0, 0.3, "spider", "Spider Neutral")
+        drive(0.0, -0.10, 0.0, 1.5, "spider", "Spider Backward -Y")
+        drive(0.0, 0.0, 0.0, 0.3, "spider", "Spider Neutral")
+        drive(0.10, 0.0, 0.0, 1.5, "spider", "Spider Crab +X")
+        drive(0.0, 0.0, 0.0, 0.3, "spider", "Spider Neutral")
+        drive(-0.10, 0.0, 0.0, 1.5, "spider", "Spider Crab -X")
+        drive(0.0, 0.0, 0.0, 0.3, "spider", "Spider Neutral")
+        drive(0.0, 0.0, 0.45, 1.5, "spider", "Spider Turn +Z")
+        drive(0.0, 0.0, 0.0, 0.6, "spider", "Spider Stop")
 
-        # Scenario 4: Gait mode switch Spider -> Crab
+        # Scenario 4: Gait mode switch Spider -> Crab (verify intermediate Transitioning)
         send_mode({"type": "set_gait", "gait": "crab"})
         wait_for(
-            lambda s: s.get("state") in ("transitioning", "walking") and s.get("gait") == "crab",
+            lambda s: s.get("state") == "transitioning" and s.get("gait") == "crab",
             timeout_s=4.0,
-            label="Scenario 4a: Mode switch Spider -> Crab",
+            label="Scenario 4a: Mode switch Spider -> Transitioning(Crab)",
         )
         wait_for(
             lambda s: s.get("state") == "walking" and s.get("gait") == "crab",
             timeout_s=5.0,
             label="Scenario 4b: Walking(Crab) active",
         )
-        drive(0.10, 0.0, 0.0, 1.8, "Crab +X")
-        drive(-0.10, 0.0, 0.0, 1.8, "Crab -X")
+        drive(0.10, 0.0, 0.0, 1.8, "crab", "Crab +X")
+        drive(0.0, 0.0, 0.0, 0.3, "crab", "Crab Neutral")
+        drive(-0.10, 0.0, 0.0, 1.8, "crab", "Crab -X")
+        drive(0.0, 0.0, 0.0, 0.4, "crab", "Crab Stop")
 
         # Scenario 5: Gait mode switch Crab -> HermitCrab
         send_mode({"type": "set_gait", "gait": "hermit_crab"})
         wait_for(
+            lambda s: s.get("state") == "transitioning" and s.get("gait") == "hermit_crab",
+            timeout_s=4.0,
+            label="Scenario 5a: Mode switch Crab -> Transitioning(HermitCrab)",
+        )
+        wait_for(
             lambda s: s.get("state") == "walking" and s.get("gait") == "hermit_crab",
             timeout_s=5.0,
-            label="Scenario 5: Mode switch Crab -> HermitCrab",
+            label="Scenario 5b: Walking(HermitCrab) active",
         )
-        drive(0.0, 0.12, 0.0, 1.8, "HermitCrab Forward +Y")
-        drive(0.0, 0.0, 0.40, 1.2, "HermitCrab Turn +Z")
+        drive(0.0, 0.0, 0.0, 0.4, "hermit_crab", "HermitCrab Settle")
+        drive(0.0, 0.12, 0.0, 1.8, "hermit_crab", "HermitCrab Forward +Y")
+        drive(0.0, 0.0, 0.0, 0.3, "hermit_crab", "HermitCrab Neutral")
+        drive(0.0, 0.0, 0.40, 1.2, "hermit_crab", "HermitCrab Turn +Z")
+        drive(0.0, 0.0, 0.0, 0.4, "hermit_crab", "HermitCrab Stop")
 
         # Switch back to Spider before knock-over test
         send_mode({"type": "set_gait", "gait": "spider"})
@@ -226,16 +293,22 @@ def main() -> None:
 
         # Scenario 6: Knock-over -> falld detects -> FallenLimp -> Landing -> Recovering -> Walking
         print("[E2E] Scenario 6: Injecting knock-over disturbance...", flush=True)
+        hist_before_fall = len(state_history)
         pub_disturb.put(json.dumps({"kind": "knock_over", "roll_deg": 82.0, "pitch_deg": 10.0}).encode("utf-8"))
         wait_for(
-            lambda s: s.get("state") in ("fallen_limp", "recovering"),
+            lambda s: s.get("state") == "fallen_limp",
             timeout_s=4.0,
-            label="Scenario 6a: falld detected fall -> FallenLimp/Recovering",
+            label="Scenario 6a: falld detected fall -> FallenLimp",
         )
         wait_for(
             lambda s: s.get("state") == "walking" and s.get("gait") == "spider",
             timeout_s=12.0,
             label="Scenario 6b: Auto-recovered back to Walking(Spider)",
+        )
+        with state_lock:
+            seen_states = {st for st, _ in state_history[hist_before_fall:]}
+        assert "fallen_limp" in seen_states and "recovering" in seen_states, (
+            f"Expected fallen_limp + recovering in history, got {seen_states}"
         )
 
         # Scenario 7: E-Stop -> Fault latch -> Stand ignored -> ResetFault -> IdleLimp
@@ -253,31 +326,47 @@ def main() -> None:
 
         # Scenario 8: Kill `thingdroid-falld` -> 0.5s Fail-Safe watchdog -> Fault(fall_detector_timeout)
         print("[E2E] Scenario 8: Killing thingdroid-falld to verify 0.5s Fail-Safe watchdog...", flush=True)
-        _kill_group(falld)
+        falld.kill()
         falld = None
         wait_for(
             lambda s: s.get("state") == "fault" and s.get("fault") == "fall_detector_timeout",
             timeout_s=3.0,
             label="Scenario 8a: falld killed -> Fault(fall_detector_timeout)",
+            expect_falld=False,
         )
-        # Restart falld and reset fault
-        falld = _spawn_group([str(falld_bin), "--zenoh-endpoint", ENDPOINT], env)
-        time.sleep(1.0)
+        # Restart falld, wait deterministically for heartbeat, then reset fault
+        restart_t = time.monotonic()
+        falld = ManagedProcess("falld", [str(falld_bin), "--zenoh-endpoint", ENDPOINT], env)
+        wait_falld_ready(restart_t)
         send_mode({"type": "reset_fault"})
         wait_for(lambda s: s.get("state") == "idle_limp", timeout_s=3.0, label="Scenario 8b: falld restarted + ResetFault -> IdleLimp")
 
-        # Scenario 9: Manual Limp check
+        # Scenario 9: Stand back up -> Walking -> Manual Limp -> IdleLimp
+        send_mode({"type": "stand"})
+        wait_for(
+            lambda s: s.get("state") == "walking" and s.get("gait") == "spider",
+            timeout_s=10.0,
+            label="Scenario 9a: Stand back up to Walking(Spider)",
+        )
         send_mode({"type": "limp"})
-        wait_for(lambda s: s.get("state") == "idle_limp", timeout_s=2.0, label="Scenario 9: Manual Limp confirmed")
+        wait_for(
+            lambda s: s.get("state") == "idle_limp",
+            timeout_s=3.0,
+            label="Scenario 9b: Manual Limp from Walking -> IdleLimp",
+        )
 
-        sub.undeclare()
+        sub_state.undeclare()
+        sub_fall.undeclare()
         print("\n=== ALL 9 E2E SCENARIOS PASSED ===", flush=True)
     finally:
         if session is not None:
             session.close()
-        _kill_group(falld)
-        _kill_group(sim_proc)
-        _kill_group(robotd)
+        if falld is not None:
+            falld.kill()
+        if sim_proc is not None:
+            sim_proc.kill()
+        if robotd is not None:
+            robotd.kill()
 
 
 if __name__ == "__main__":

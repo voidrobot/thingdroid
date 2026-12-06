@@ -8,11 +8,11 @@ use clap::{Parser, ValueEnum};
 use crossterm::event::{self, Event as KeyEvt, KeyCode, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use gilrs::{Axis, Button, EventType, Gilrs};
-use thingdroid_ipc::session::DEFAULT_ZENOH_ENDPOINT;
 use thingdroid_ipc::{
-    CmdVel, GaitMode, KEY_CMD_MODE, KEY_CMD_VEL, KEY_STATE, ModeCommand, RobotTelemetry,
-    open_client_session,
+    CmdVel, DEFAULT_ZENOH_ENDPOINT, GaitMode, KEY_CMD_MODE, KEY_CMD_VEL, KEY_STATE, ModeCommand,
+    RobotTelemetry, open_client_session_with_retry,
 };
+use tokio::sync::watch;
 use tracing::{info, warn};
 
 const MAX_VX: f64 = 0.10;
@@ -38,8 +38,28 @@ struct Args {
     zenoh_endpoint: String,
 }
 
+struct RawModeGuard;
+
+impl RawModeGuard {
+    fn enter() -> std::io::Result<Self> {
+        enable_raw_mode()?;
+        Ok(Self)
+    }
+}
+
+impl Drop for RawModeGuard {
+    fn drop(&mut self) {
+        if let Err(e) = disable_raw_mode() {
+            warn!("failed to restore terminal raw mode: {e}");
+        }
+    }
+}
+
 fn apply_deadzone(v: f32) -> f64 {
-    let f = f64::from(v);
+    if !v.is_finite() {
+        return 0.0;
+    }
+    let f = f64::from(v).clamp(-1.0, 1.0);
     if f.abs() < STICK_DEADZONE { 0.0 } else { f }
 }
 
@@ -54,21 +74,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args = Args::parse();
     info!(input = ?args.input, endpoint = %args.zenoh_endpoint, "starting thingdroid-teleop");
 
-    let session = loop {
-        match open_client_session(&args.zenoh_endpoint).await {
-            Ok(s) => break s,
-            Err(e) => {
-                warn!("waiting for zenoh hub ({e})...");
-                tokio::time::sleep(Duration::from_millis(300)).await;
-            }
-        }
-    };
-
+    let session =
+        open_client_session_with_retry(&args.zenoh_endpoint, Duration::from_millis(300)).await;
     let vel_pub = session.declare_publisher(KEY_CMD_VEL).await?;
     let mode_pub = session.declare_publisher(KEY_CMD_MODE).await?;
     let shutdown = Arc::new(AtomicBool::new(false));
+    let (gait_tx, gait_rx) = watch::channel(GaitMode::Spider);
 
-    // Print telemetry updates periodically.
+    // Track robot gait and print telemetry updates periodically.
     {
         let sub = session.declare_subscriber(KEY_STATE).await?;
         let stop = shutdown.clone();
@@ -78,18 +91,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 match sub.recv_async().await {
                     Ok(sample) => {
                         count += 1;
-                        if count.is_multiple_of(20)
-                            && let Ok(tel) = serde_json::from_slice::<RobotTelemetry>(
-                                &sample.payload().to_bytes(),
-                            )
+                        match serde_json::from_slice::<RobotTelemetry>(&sample.payload().to_bytes())
                         {
-                            info!(
-                                state = ?tel.state,
-                                gait = %tel.gait.as_str(),
-                                fault = ?tel.fault,
-                                loop_ms = format_args!("{:.2}", tel.loop_dt_ms),
-                                "telemetry"
-                            );
+                            Ok(tel) => {
+                                let _ = gait_tx.send(tel.gait);
+                                if count.is_multiple_of(20) {
+                                    info!(
+                                        state = ?tel.state,
+                                        gait = %tel.gait.as_str(),
+                                        fault = ?tel.fault,
+                                        loop_ms = format_args!("{:.2}", tel.loop_dt_ms),
+                                        "telemetry"
+                                    );
+                                }
+                            }
+                            Err(e) => warn!("failed to deserialize RobotTelemetry: {e}"),
                         }
                     }
                     Err(_) => break,
@@ -100,7 +116,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     match args.input {
         InputMode::Keyboard => run_keyboard(&vel_pub, &mode_pub).await?,
-        InputMode::Xbox => run_xbox(&vel_pub, &mode_pub).await?,
+        InputMode::Xbox => run_xbox(&vel_pub, &mode_pub, gait_rx).await?,
     }
 
     shutdown.store(true, Ordering::Relaxed);
@@ -124,10 +140,8 @@ async fn run_keyboard(
         "\r\nKeyboard Teleop: [W/S]=vy  [A/D]=vx  [Q/E]=wz  [Space]=stop  [Enter]=Stand\r\n\
          [1]=HermitCrab  [2]=Spider  [3]=Crab  [R]=Recover  [L]=Limp  [Esc]=E-Stop  [Backspace]=ResetFault  [Ctrl-C]=Quit\r\n"
     );
-    enable_raw_mode()?;
-    let res = run_keyboard_loop(vel_pub, mode_pub).await;
-    let _ = disable_raw_mode();
-    res
+    let _guard = RawModeGuard::enter()?;
+    run_keyboard_loop(vel_pub, mode_pub).await
 }
 
 async fn run_keyboard_loop(
@@ -201,13 +215,13 @@ async fn run_keyboard_loop(
 async fn run_xbox(
     vel_pub: &zenoh::pubsub::Publisher<'_>,
     mode_pub: &zenoh::pubsub::Publisher<'_>,
+    gait_rx: watch::Receiver<GaitMode>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut gilrs = Gilrs::new().map_err(|e| format!("gilrs init failed: {e}"))?;
     info!(
         "Xbox Teleop active: L-Stick=vx/vy, R-Stick-X=wz, A=Stand, B=Limp, X=Recover, Y=CycleGait, LB+RB=EStop, Start=ResetFault"
     );
 
-    let mut gait = GaitMode::Spider;
     let mut cmd = CmdVel::default();
     let mut lb = false;
     let mut rb = false;
@@ -216,6 +230,12 @@ async fn run_xbox(
     loop {
         while let Some(ev) = gilrs.next_event() {
             match ev.event {
+                EventType::Disconnected => {
+                    warn!("Xbox controller disconnected; zeroing cmd_vel");
+                    cmd = CmdVel::default();
+                    lb = false;
+                    rb = false;
+                }
                 EventType::AxisChanged(Axis::LeftStickX, v, _) => {
                     cmd.vx = apply_deadzone(v) * MAX_VX;
                 }
@@ -235,8 +255,8 @@ async fn run_xbox(
                     publish_mode(mode_pub, ModeCommand::Recover).await?;
                 }
                 EventType::ButtonPressed(Button::North, _) => {
-                    gait = gait.next();
-                    publish_mode(mode_pub, ModeCommand::SetGait { gait }).await?;
+                    let next = (*gait_rx.borrow()).next();
+                    publish_mode(mode_pub, ModeCommand::SetGait { gait: next }).await?;
                 }
                 EventType::ButtonPressed(Button::Start, _) => {
                     publish_mode(mode_pub, ModeCommand::ResetFault).await?;
@@ -268,4 +288,20 @@ async fn run_xbox(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deadzone_handles_nan_bounds_and_threshold() {
+        assert_eq!(apply_deadzone(f32::NAN), 0.0);
+        assert_eq!(apply_deadzone(f32::INFINITY), 0.0);
+        assert_eq!(apply_deadzone(0.05), 0.0);
+        assert_eq!(apply_deadzone(-0.09), 0.0);
+        assert!((apply_deadzone(0.5) - 0.5).abs() < 1e-6);
+        assert_eq!(apply_deadzone(2.5), 1.0);
+        assert_eq!(apply_deadzone(-2.5), -1.0);
+    }
 }

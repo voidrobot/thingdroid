@@ -4,4 +4,7 @@ pub mod schema;
 pub mod session;
 
 pub use schema::*;
-pub use session::{IpcError, open_client_session, open_hub_session};
+pub use session::{
+    DEFAULT_ZENOH_ENDPOINT, IpcError, open_client_session, open_client_session_with_retry,
+    open_hub_session,
+};

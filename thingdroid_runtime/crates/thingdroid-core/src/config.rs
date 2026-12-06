@@ -41,6 +41,8 @@ pub struct RuntimeConfig {
     pub cmd_vel_timeout_s: f64,
     pub fall_status_timeout_s: f64,
     pub checkpoints_dir: PathBuf,
+    #[serde(default)]
+    pub ort_dylib_path: Option<PathBuf>,
     pub policies: PolicyPaths,
 }
 

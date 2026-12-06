@@ -26,6 +26,8 @@ pub enum GaitMode {
 }
 
 impl GaitMode {
+    pub const ALL: [Self; 3] = [Self::HermitCrab, Self::Spider, Self::Crab];
+
     pub fn next(self) -> Self {
         match self {
             Self::Spider => Self::Crab,
@@ -65,6 +67,16 @@ pub struct CmdVel {
     pub seq: u64,
 }
 
+impl CmdVel {
+    pub fn is_finite(&self) -> bool {
+        self.vx.is_finite() && self.vy.is_finite() && self.wz.is_finite()
+    }
+
+    pub fn as_array(&self) -> [f64; 3] {
+        [self.vx, self.vy, self.wz]
+    }
+}
+
 /// Discrete mode/safety command (`teleop` -> `robotd`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -78,8 +90,10 @@ pub enum ModeCommand {
 }
 
 /// 50 Hz sensor frame broadcast (`robotd` -> `falld` and monitors).
+/// Includes active `gait` so `thingdroid-falld` evaluates stance-relative tilt with zero desync.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SensorTelemetry {
+    pub gait: GaitMode,
     pub positions: [f64; NUM_JOINTS],
     pub velocities: [f64; NUM_JOINTS],
     pub gyro: [f64; 3],
@@ -97,7 +111,7 @@ pub struct FallStatus {
     pub seq: u64,
 }
 
-/// 20 Hz robot telemetry (`robotd` -> `falld`, `teleop`, monitors).
+/// Robot state telemetry (`robotd` -> `teleop` and monitors).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RobotTelemetry {
     pub state: StateName,
@@ -145,8 +159,32 @@ pub struct HalStepResp {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SimDisturbCmd {
-    /// Knock the robot onto its side/palm to test fall detection and recovery.
     KnockOver { roll_deg: f64, pitch_deg: f64 },
-    /// Reset simulator to flat palm-down q=0 pose.
     ResetFlatPalm,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gait_mode_cycle_and_serde_tags() {
+        assert_eq!(GaitMode::default(), GaitMode::Spider);
+        assert_eq!(GaitMode::Spider.next(), GaitMode::Crab);
+        assert_eq!(GaitMode::Crab.next(), GaitMode::HermitCrab);
+        assert_eq!(GaitMode::HermitCrab.next(), GaitMode::Spider);
+
+        let cmd = ModeCommand::SetGait {
+            gait: GaitMode::Crab,
+        };
+        let raw = serde_json::to_string(&cmd).unwrap();
+        assert_eq!(raw, r#"{"type":"set_gait","gait":"crab"}"#);
+        assert_eq!(serde_json::from_str::<ModeCommand>(&raw).unwrap(), cmd);
+
+        let d = SimDisturbCmd::ResetFlatPalm;
+        assert_eq!(
+            serde_json::to_string(&d).unwrap(),
+            r#"{"kind":"reset_flat_palm"}"#
+        );
+    }
 }
