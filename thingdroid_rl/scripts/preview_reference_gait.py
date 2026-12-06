@@ -9,13 +9,12 @@ import mujoco
 import numpy as np
 
 from thingdroid_rl.robot import FINGER_TIP_RADIUS_M, FINGER_TIP_SITES, THINGDROID_SCENE_XML
-from thingdroid_rl.tasks.locomotion.crab import get_crab_reference_gait
-from thingdroid_rl.tasks.locomotion.hermit_crab.env_cfg import HERMIT_CRAB_GAIT_FREQ
-from thingdroid_rl.tasks.locomotion.hermit_crab.reference_gait import (
-    get_forward_reference_gait,
-    get_turn_reference_gait,
+from thingdroid_rl.tasks.locomotion import (
+    HERMIT_CRAB_GAIT_FREQ,
+    get_locomotion_profile,
+    get_reference_gait,
+    load_cem_reference_gait,
 )
-from thingdroid_rl.tasks.locomotion.spider import get_spider_reference_gait
 
 CONTROL_DT = 0.02  # 50 Hz policy control rate
 SIM_DT = 0.005  # Matches ManagerBasedRlEnvCfg sim.mujoco.timestep
@@ -138,41 +137,30 @@ def main() -> None:
         default="physics",
         help="'kinematic' fixes root; 'physics' runs open-loop PD on floor.",
     )
+    parser.add_argument("--use-cem", action="store_true", help="Load CEM-optimized trajectory from references/*.npz.")
     parser.add_argument("--headless-check", action="store_true", help="Print kinematic + 5s physics metrics and exit.")
     args = parser.parse_args()
 
-    if args.pattern == "spider":
-        q_traj, init_pos, init_quat, metrics = get_spider_reference_gait(
-            args.gait,
-            stride=args.stride,
-            yaw_stride_rad=args.yaw_stride,
-            lift_height=args.lift,
-        )
-    elif args.pattern == "crab":
-        q_traj, init_pos, init_quat, metrics = get_crab_reference_gait(
-            args.gait,
-            stride=args.stride,
-            yaw_stride_rad=args.yaw_stride,
-            lift_height=args.lift,
-        )
-    elif args.gait == "forward":
-        q_traj, init_pos, init_quat, metrics = get_forward_reference_gait(
-            stride_y=args.stride, lift_height=args.lift
-        )
-    elif args.gait == "turn_pos":
-        q_traj, init_pos, init_quat, metrics = get_turn_reference_gait(
-            yaw_stride_rad=abs(args.yaw_stride), lift_height=args.lift
-        )
-    elif args.gait == "turn_neg":
-        q_traj, init_pos, init_quat, metrics = get_turn_reference_gait(
-            yaw_stride_rad=-abs(args.yaw_stride), lift_height=args.lift
-        )
+    profile = get_locomotion_profile(args.pattern)
+    if profile.steering_mode == "diff_drive" and args.gait not in ("forward", "turn_pos", "turn_neg"):
+        parser.error(f"--gait {args.gait!r} is only supported with omnidirectional patterns (spider, crab).")
+    if args.use_cem:
+        q_traj, init_pos, init_quat, meta = load_cem_reference_gait(profile, args.gait)
+        freq = float(meta["gait_freq"])
+        print(f"CEM artifact metrics: {meta}")
     else:
-        parser.error(f"--gait {args.gait!r} is only supported with --pattern spider.")
-    print(f"Kinematic metrics: {metrics}")
+        q_traj, init_pos, init_quat, metrics = get_reference_gait(
+            profile,
+            args.gait,
+            stride=args.stride,
+            yaw_stride_rad=args.yaw_stride,
+            lift_height=args.lift,
+        )
+        freq = float(args.freq)
+        print(f"Kinematic metrics: {metrics}")
 
     m = mujoco.MjModel.from_xml_path(str(THINGDROID_SCENE_XML))
-    phys = _run_open_loop_physics_check(m, q_traj, init_pos, init_quat, freq=args.freq, duration_s=5.0)
+    phys = _run_open_loop_physics_check(m, q_traj, init_pos, init_quat, freq=freq, duration_s=5.0)
     print(f"Open-loop 5s physics: {phys}")
     if args.headless_check:
         return
@@ -199,7 +187,7 @@ def main() -> None:
         sim_t = 0.0
         while viewer.is_running():
             t_loop = time.perf_counter()
-            phase = (sim_t * args.freq) % 1.0
+            phase = (sim_t * freq) % 1.0
             fidx = phase * num_phases
             i0 = int(fidx) % num_phases
             i1 = (i0 + 1) % num_phases

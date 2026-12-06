@@ -326,7 +326,7 @@ def make_thingdroid_base_env_cfg(
         decimation=4,  # 50 Hz policy control
         episode_length_s=episode_length_s,
         scene=SceneCfg(
-            num_envs=1,
+            num_envs=1 if play else 2048,
             env_spacing=1.5,
             terrain=TerrainEntityCfg(terrain_type="plane", terrain_generator=None),
             entities={"robot": robot_cfg},

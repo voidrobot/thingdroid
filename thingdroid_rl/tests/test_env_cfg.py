@@ -5,7 +5,7 @@ from __future__ import annotations
 import torch
 from mjlab.envs import ManagerBasedRlEnv
 
-from thingdroid_rl.tasks.locomotion.hermit_crab import make_hermit_crab_env_cfg
+from thingdroid_rl.tasks.locomotion import make_hermit_crab_env_cfg
 
 
 def test_hermit_crab_env_cfg_invariants() -> None:

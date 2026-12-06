@@ -40,18 +40,11 @@ def register_thingdroid_tasks() -> None:
         WarmStartOnPolicyRunner,
         WarmStartVelocityOnPolicyRunner,
     )
-    from thingdroid_rl.tasks.locomotion.crab.env_cfg import (
-        CrabRlCfg,
-        make_crab_env_cfg,
+    from thingdroid_rl.tasks.locomotion.env_cfg import (
+        make_locomotion_env_cfg,
+        make_locomotion_rl_cfg,
     )
-    from thingdroid_rl.tasks.locomotion.hermit_crab.env_cfg import (
-        HermitCrabRlCfg,
-        make_hermit_crab_env_cfg,
-    )
-    from thingdroid_rl.tasks.locomotion.spider.env_cfg import (
-        SpiderRlCfg,
-        make_spider_env_cfg,
-    )
+    from thingdroid_rl.tasks.locomotion.profiles import LOCOMOTION_PROFILES
     from thingdroid_rl.tasks.recovery.env_cfg import (
         make_recovery_env_cfg,
         make_recovery_rl_cfg,
@@ -59,18 +52,13 @@ def register_thingdroid_tasks() -> None:
     from thingdroid_rl.tasks.recovery.profiles import RECOVERY_PROFILES
 
     existing = set(list_tasks())
-    locomotion_specs = (
-        (HERMIT_CRAB_TASK_ID, make_hermit_crab_env_cfg, HermitCrabRlCfg),
-        (SPIDER_TASK_ID, make_spider_env_cfg, SpiderRlCfg),
-        (CRAB_TASK_ID, make_crab_env_cfg, CrabRlCfg),
-    )
-    for task_id, env_fn, rl_cfg in locomotion_specs:
-        if task_id not in existing:
+    for profile in LOCOMOTION_PROFILES.values():
+        if profile.task_id not in existing:
             register_mjlab_task(
-                task_id=task_id,
-                env_cfg=env_fn(play=False),
-                play_env_cfg=env_fn(play=True),
-                rl_cfg=rl_cfg,
+                task_id=profile.task_id,
+                env_cfg=make_locomotion_env_cfg(profile=profile, play=False),
+                play_env_cfg=make_locomotion_env_cfg(profile=profile, play=True),
+                rl_cfg=make_locomotion_rl_cfg(profile),
                 runner_cls=WarmStartVelocityOnPolicyRunner,
             )
 

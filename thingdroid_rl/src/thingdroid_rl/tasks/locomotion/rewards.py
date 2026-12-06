@@ -1,4 +1,4 @@
-"""Gait-agnostic locomotion rewards for 5-finger ThingDroid policies."""
+"""Gait-agnostic locomotion rewards and unified reference-gait tracking for 5-finger ThingDroid."""
 
 from __future__ import annotations
 
@@ -8,14 +8,154 @@ import torch
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactSensor
 
-from thingdroid_rl.robot import NON_TIP_BODY_PATTERN
-from thingdroid_rl.tasks.locomotion.gait_clock import is_moving_cmd
+from thingdroid_rl.robot import ALL_JOINTS_PATTERN, NON_TIP_BODY_PATTERN
+from thingdroid_rl.tasks.locomotion.gait_clock import gait_phase, is_moving_cmd
+from thingdroid_rl.tasks.locomotion.profiles import LocomotionProfile
+from thingdroid_rl.tasks.locomotion.reference_gait import (
+    GAIT_DIRECTIONS,
+    GaitDirection,
+    get_reference_gait,
+)
 
 if TYPE_CHECKING:
     from mjlab.envs import ManagerBasedRlEnv
 
 _DEFAULT_ROBOT_CFG = SceneEntityCfg("robot")
+_DEFAULT_JOINTS_CFG = SceneEntityCfg("robot", joint_names=(ALL_JOINTS_PATTERN,))
 _DEFAULT_NON_TIP_CFG = SceneEntityCfg("robot", body_names=(NON_TIP_BODY_PATTERN,))
+
+_REF_TORCH_CACHE: dict[
+    tuple[str, str, float, float, float], dict[GaitDirection, torch.Tensor]
+] = {}
+
+
+def _interp_table(
+    table: torch.Tensor, i0: torch.Tensor, i1: torch.Tensor, alpha: torch.Tensor
+) -> torch.Tensor:
+    return (1.0 - alpha) * table[i0] + alpha * table[i1]
+
+
+def _get_ref_torch_tables(
+    profile: LocomotionProfile,
+    device: str | torch.device,
+    stride: float,
+    yaw_stride_rad: float,
+    lift_height: float,
+) -> dict[GaitDirection, torch.Tensor]:
+    key = (profile.name, str(device), stride, yaw_stride_rad, lift_height)
+    tables = _REF_TORCH_CACHE.get(key)
+    if tables is None:
+        directions: tuple[GaitDirection, ...] = (
+            ("forward", "turn_pos", "turn_neg")
+            if profile.steering_mode == "diff_drive"
+            else GAIT_DIRECTIONS
+        )
+        tables = {}
+        for direction in directions:
+            q_np, _, _, _ = get_reference_gait(
+                profile,
+                direction,
+                stride=stride,
+                yaw_stride_rad=yaw_stride_rad,
+                lift_height=lift_height,
+            )
+            tables[direction] = torch.as_tensor(q_np, device=device, dtype=torch.float32)
+        _REF_TORCH_CACHE[key] = tables
+    return tables
+
+
+def ref_gait_tracking(
+    env: ManagerBasedRlEnv,
+    profile: LocomotionProfile,
+    command_name: str = "twist",
+    frequency: float = 1.2,
+    stride: float | None = None,
+    yaw_stride_rad: float | None = None,
+    lift_height: float | None = None,
+    std: float = 0.28,
+    ref_vx_scale: float = 0.10,
+    ref_vy_scale: float = 0.10,
+    ref_wz_scale: float = 0.40,
+    lin_cmd_thresh: float = 0.02,
+    ang_cmd_thresh: float = 0.15,
+    curve_fwd_blend: float = 0.6,
+    asset_cfg: SceneEntityCfg = _DEFAULT_JOINTS_CFG,
+) -> torch.Tensor:
+    """Unified DeepMimic reference gait tracking for both `diff_drive` and `omni` profiles."""
+    s = profile.stride if stride is None else stride
+    ys = profile.yaw_stride_rad if yaw_stride_rad is None else yaw_stride_rad
+    lh = profile.lift_height if lift_height is None else lift_height
+
+    asset = env.scene[asset_cfg.name]
+    tables = _get_ref_torch_tables(profile, env.device, s, ys, lh)
+    num_phases = tables["forward"].shape[0]
+    phi = gait_phase(env, frequency=frequency)
+    fidx = phi * num_phases
+    i0 = torch.floor(fidx).long() % num_phases
+    i1 = (i0 + 1) % num_phases
+    alpha = (fidx - torch.floor(fidx)).unsqueeze(-1)
+
+    jids = asset_cfg.joint_ids
+    q_cur = asset.data.joint_pos[:, jids]
+    q_home = asset.data.default_joint_pos[:, jids]
+
+    cmd = env.command_manager.get_command(command_name)
+    assert cmd is not None
+
+    if profile.steering_mode == "diff_drive":
+        q_fwd = _interp_table(tables["forward"], i0, i1, alpha)[:, jids]
+        q_tpos = _interp_table(tables["turn_pos"], i0, i1, alpha)[:, jids]
+        q_tneg = _interp_table(tables["turn_neg"], i0, i1, alpha)[:, jids]
+
+        has_fwd = cmd[:, 1] > lin_cmd_thresh
+        has_pos_z = cmd[:, 2] >= ang_cmd_thresh
+        has_neg_z = cmd[:, 2] <= -ang_cmd_thresh
+
+        curve_turn_blend = 1.0 - curve_fwd_blend
+        target = q_home
+        target = torch.where((has_fwd & (~has_pos_z) & (~has_neg_z)).unsqueeze(-1), q_fwd, target)
+        target = torch.where(((~has_fwd) & has_pos_z).unsqueeze(-1), q_tpos, target)
+        target = torch.where(((~has_fwd) & has_neg_z).unsqueeze(-1), q_tneg, target)
+        target = torch.where(
+            (has_fwd & has_pos_z).unsqueeze(-1),
+            curve_fwd_blend * q_fwd + curve_turn_blend * q_tpos,
+            target,
+        )
+        target = torch.where(
+            (has_fwd & has_neg_z).unsqueeze(-1),
+            curve_fwd_blend * q_fwd + curve_turn_blend * q_tneg,
+            target,
+        )
+    else:
+        dq_fwd = _interp_table(tables["forward"], i0, i1, alpha)[:, jids] - q_home
+        dq_bwd = _interp_table(tables["backward"], i0, i1, alpha)[:, jids] - q_home
+        dq_cpos = _interp_table(tables["crab_pos"], i0, i1, alpha)[:, jids] - q_home
+        dq_cneg = _interp_table(tables["crab_neg"], i0, i1, alpha)[:, jids] - q_home
+        dq_tpos = _interp_table(tables["turn_pos"], i0, i1, alpha)[:, jids] - q_home
+        dq_tneg = _interp_table(tables["turn_neg"], i0, i1, alpha)[:, jids] - q_home
+
+        vx, vy, wz = cmd[:, 0], cmd[:, 1], cmd[:, 2]
+        wx = torch.where(
+            vx.abs() > lin_cmd_thresh, torch.clamp(vx / ref_vx_scale, -1.0, 1.0), torch.zeros_like(vx)
+        )
+        wy = torch.where(
+            vy.abs() > lin_cmd_thresh, torch.clamp(vy / ref_vy_scale, -1.0, 1.0), torch.zeros_like(vy)
+        )
+        w_yaw = torch.where(
+            wz.abs() > ang_cmd_thresh, torch.clamp(wz / ref_wz_scale, -1.0, 1.0), torch.zeros_like(wz)
+        )
+
+        dq_x = torch.where((wx >= 0.0).unsqueeze(-1), dq_cpos, dq_cneg)
+        dq_y = torch.where((wy >= 0.0).unsqueeze(-1), dq_fwd, dq_bwd)
+        dq_z = torch.where((w_yaw >= 0.0).unsqueeze(-1), dq_tpos, dq_tneg)
+
+        ax, ay, az = wx.abs(), wy.abs(), w_yaw.abs()
+        denom = torch.clamp(ax + ay + az, min=1.0).unsqueeze(-1)
+        delta = (ax.unsqueeze(-1) * dq_x + ay.unsqueeze(-1) * dq_y + az.unsqueeze(-1) * dq_z) / denom
+        target = q_home + delta
+
+    mse = torch.mean(torch.square(q_cur - target), dim=1)
+    return torch.exp(-mse / (std * std))
 
 
 def vel_progress(
@@ -139,6 +279,49 @@ def yaw_drift_penalty(
     )
     wz = asset.data.root_link_ang_vel_b[:, 2]
     return torch.square(wz) * active.float()
+
+
+def straight_yaw_tracking(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    std: float = 0.06,
+    lin_cmd_thresh: float = 0.02,
+    ang_cmd_thresh: float = 0.05,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
+) -> torch.Tensor:
+    """Reward near-zero yaw rate scaled by forward progress during pure linear commands."""
+    asset = env.scene[asset_cfg.name]
+    cmd = env.command_manager.get_command(command_name)
+    assert cmd is not None
+    cmd_xy = cmd[:, :2]
+    cmd_speed = torch.norm(cmd_xy, dim=1)
+    active = (cmd_speed > lin_cmd_thresh) & (torch.abs(cmd[:, 2]) < ang_cmd_thresh)
+    cmd_dir = cmd_xy / torch.clamp(cmd_speed.unsqueeze(-1), min=1e-6)
+    vel_xy = asset.data.root_link_lin_vel_b[:, :2]
+    proj = torch.sum(vel_xy * cmd_dir, dim=1)
+    progress_ratio = torch.clamp(proj / torch.clamp(cmd_speed, min=1e-6), 0.0, 1.0)
+    wz = asset.data.root_link_ang_vel_b[:, 2]
+    return torch.exp(-torch.square(wz / std)) * progress_ratio * active.float()
+
+
+def ortho_vel_penalty(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    cmd_thresh: float = 0.02,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
+) -> torch.Tensor:
+    """Penalize squared body linear velocity orthogonal to the commanded XY direction."""
+    asset = env.scene[asset_cfg.name]
+    cmd = env.command_manager.get_command(command_name)
+    assert cmd is not None
+    cmd_xy = cmd[:, :2]
+    cmd_speed = torch.norm(cmd_xy, dim=1)
+    active = cmd_speed > cmd_thresh
+    cmd_dir = cmd_xy / torch.clamp(cmd_speed.unsqueeze(-1), min=1e-6)
+    vel_xy = asset.data.root_link_lin_vel_b[:, :2]
+    proj = torch.sum(vel_xy * cmd_dir, dim=1, keepdim=True) * cmd_dir
+    ortho_sq = torch.sum(torch.square(vel_xy - proj), dim=1)
+    return torch.where(active, ortho_sq, torch.zeros_like(ortho_sq))
 
 
 def standing_stillness(

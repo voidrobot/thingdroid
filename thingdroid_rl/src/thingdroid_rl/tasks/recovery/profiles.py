@@ -9,8 +9,7 @@ from types import MappingProxyType
 from mjlab.entity import EntityCfg
 
 from thingdroid_rl.robot import HOME_FRAME
-from thingdroid_rl.tasks.locomotion.crab.constants import CRAB_HOME_FRAME
-from thingdroid_rl.tasks.locomotion.spider.constants import SPIDER_HOME_FRAME
+from thingdroid_rl.tasks.locomotion.constants import CRAB_HOME_FRAME, SPIDER_HOME_FRAME
 from thingdroid_rl.tasks.recovery.constants import (
     HANDOFF_ROOT_Z_MIN,
     RECOVERY_CRAB_TASK_ID,

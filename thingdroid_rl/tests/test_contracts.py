@@ -11,9 +11,8 @@ import torch
 from mjlab.envs import ManagerBasedRlEnv
 
 from thingdroid_rl.robot import NOMINAL_TOTAL_MASS_KG
-from thingdroid_rl.tasks.locomotion.hermit_crab import (
-    get_forward_reference_gait,
-    get_turn_reference_gait,
+from thingdroid_rl.tasks.locomotion import (
+    get_hermit_crab_reference_gait,
     make_hermit_crab_env_cfg,
 )
 from thingdroid_rl.tasks.recovery import make_recovery_env_cfg
@@ -89,8 +88,8 @@ def test_com_dr_and_curriculum_actually_modify_body_ipos() -> None:
 
 
 def test_reference_gait_trajectories_finite() -> None:
-    q_fwd, pos, quat, metrics_fwd = get_forward_reference_gait()
-    q_turn, _, _, metrics_turn = get_turn_reference_gait(yaw_stride_rad=0.24)
+    q_fwd, pos, quat, metrics_fwd = get_hermit_crab_reference_gait("forward")
+    q_turn, _, _, metrics_turn = get_hermit_crab_reference_gait("turn_pos", yaw_stride_rad=0.24)
     assert q_fwd.shape == (64, 20)
     assert q_turn.shape == (64, 20)
     assert np.isfinite(q_fwd).all() and np.isfinite(q_turn).all()

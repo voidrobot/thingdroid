@@ -7,8 +7,7 @@ import torch
 from mjlab.envs import ManagerBasedRlEnv
 
 from thingdroid_rl.robot import NOMINAL_TOTAL_MASS_KG
-from thingdroid_rl.tasks.locomotion.crab import make_crab_env_cfg
-from thingdroid_rl.tasks.locomotion.spider import make_spider_env_cfg
+from thingdroid_rl.tasks.locomotion import make_crab_env_cfg, make_spider_env_cfg
 
 
 @pytest.mark.parametrize(
