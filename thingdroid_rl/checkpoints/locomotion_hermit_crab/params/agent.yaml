@@ -6,9 +6,9 @@ obs_groups:
   - actor
   critic: !!python/tuple
   - critic
-save_interval: 100
-experiment_name: thingdroid_velocity
-run_name: train_diff_drive_2000
+save_interval: 200
+experiment_name: thingdroid_hermit_crab
+run_name: hermit_crab_full_v1
 logger: tensorboard
 wandb_project: mjlab
 wandb_tags: !!python/tuple []
@@ -28,7 +28,7 @@ actor:
   cnn_cfg: null
   distribution_cfg:
     class_name: GaussianDistribution
-    init_std: 0.5
+    init_std: 1.0
     std_type: scalar
   rnn_type: null
   rnn_hidden_dim: 256
@@ -54,7 +54,7 @@ algorithm:
   schedule: adaptive
   gamma: 0.99
   lam: 0.95
-  entropy_coef: 0.01
+  entropy_coef: 0.005
   desired_kl: 0.01
   max_grad_norm: 1.0
   value_loss_coef: 1.0

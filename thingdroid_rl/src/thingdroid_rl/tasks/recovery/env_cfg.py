@@ -60,7 +60,6 @@ _SETTLE_END_STEP = 230
 _MIN_LIFT_COM_Z = 0.055
 _TIP_TARGET_Z = FINGER_TIP_RADIUS_M - 0.0002
 
-_TRAIN_BUCKET_PROBS = (0.20, 0.22, 0.20, 0.14, 0.24)
 _PLAY_BUCKET_PROBS = (0.25, 0.20, 0.20, 0.15, 0.20)
 
 _REF_DECAY_STAGES = (
@@ -68,20 +67,6 @@ _REF_DECAY_STAGES = (
     RewardWeightStage(step=250 * NUM_STEPS_PER_ENV, weight=5.0),
     RewardWeightStage(step=500 * NUM_STEPS_PER_ENV, weight=2.5),
     RewardWeightStage(step=1000 * NUM_STEPS_PER_ENV, weight=0.5),
-)
-_DIFFICULTY_STAGES = (
-    RecoveryDifficultyStage(
-        step=0,
-        bucket_probs=_TRAIN_BUCKET_PROBS,
-        tilt_scale=0.85,
-        joint_noise_scale=0.40,
-    ),
-    RecoveryDifficultyStage(
-        step=300 * NUM_STEPS_PER_ENV,
-        bucket_probs=_TRAIN_BUCKET_PROBS,
-        tilt_scale=1.00,
-        joint_noise_scale=0.50,
-    ),
 )
 _ACTION_RATE_STAGES = (
     RewardWeightStage(step=0, weight=-0.002),
@@ -119,7 +104,21 @@ def make_recovery_env_cfg(
         play=play,
     )
 
-    stage0_diff = _DIFFICULTY_STAGES[0]
+    difficulty_stages = (
+        RecoveryDifficultyStage(
+            step=0,
+            bucket_probs=profile.train_bucket_probs,
+            tilt_scale=0.85,
+            joint_noise_scale=0.40,
+        ),
+        RecoveryDifficultyStage(
+            step=300 * NUM_STEPS_PER_ENV,
+            bucket_probs=profile.train_bucket_probs,
+            tilt_scale=1.00,
+            joint_noise_scale=0.50,
+        ),
+    )
+    stage0_diff = difficulty_stages[0]
 
     # --- Rewards (CEM DeepMimic ignition + 5-tip planted tremor-free settling) ---
     cfg.rewards.update(
@@ -276,7 +275,7 @@ def make_recovery_env_cfg(
             func=recovery_difficulty_curriculum,
             params={
                 "event_name": "reset_recovery",
-                "stages": _DIFFICULTY_STAGES,
+                "stages": difficulty_stages,
             },
         )
         cfg.curriculum["action_rate_weight"] = CurriculumTermCfg(

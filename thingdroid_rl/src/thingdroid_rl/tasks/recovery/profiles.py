@@ -38,6 +38,7 @@ class RecoveryProfile:
     target_height: float
     handoff_root_z_min: float
     stillness_min_z: float
+    train_bucket_probs: tuple[float, ...] = (0.20, 0.22, 0.20, 0.14, 0.24)
     settle_q_offsets: tuple[tuple[str, float], ...] = ()
     legacy_task_ids: tuple[str, ...] = ()
 
@@ -78,6 +79,8 @@ SPIDER_RECOVERY_PROFILE = RecoveryProfile(
     target_height=0.138,
     handoff_root_z_min=0.125,
     stillness_min_z=0.120,
+    # Upweight finger_nose (0.36) to strengthen forward-pitched recovery on radial stance.
+    train_bucket_probs=(0.14, 0.18, 0.18, 0.14, 0.36),
 )
 
 CRAB_RECOVERY_PROFILE = RecoveryProfile(

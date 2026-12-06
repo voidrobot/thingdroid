@@ -102,8 +102,12 @@ def test_reference_gait_trajectories_finite() -> None:
 @pytest.mark.parametrize(
     ("rel_path", "obs_dim"),
     [
-        ("diff_drive_dr_v1/policy.onnx", 71),
-        ("recovery_v1/policy.onnx", 66),
+        ("locomotion_hermit_crab/policy.onnx", 71),
+        ("locomotion_spider/policy.onnx", 71),
+        ("locomotion_crab/policy.onnx", 71),
+        ("recovery_hermit_crab/policy.onnx", 66),
+        ("recovery_spider/policy.onnx", 66),
+        ("recovery_crab/policy.onnx", 66),
     ],
 )
 def test_archived_onnx_policies_infer_cleanly(rel_path: str, obs_dim: int) -> None:
