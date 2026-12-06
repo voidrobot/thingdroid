@@ -1,6 +1,6 @@
 # ThingDroid RL (`thingdroid_rl`)
 
-Allegro Hand V6 Force 오른손(`allegro_hand_v6_f_right`, 5지 20 DOF)을 자율 보행 로봇 핸드로 학습시키기 위한 강화학습 프레임워크다. `mjlab`(MuJoCo Warp + `rsl_rl` PPO)과 Rhoban `BAM`(Better Actuator Models)을 기반으로 50 Hz 보행 정책을 학습하고 ONNX로 추출한다.
+Allegro Hand V6 Force 오른손(`allegro_hand_v6_f_right`, 5지 20 DOF)을 자율 보행·전도 복구 로봇 핸드로 학습시키는 강화학습 프레임워크다. `mjlab`(MuJoCo Warp + `rsl_rl` PPO)과 Rhoban `BAM`(Better Actuator Models)을 기반으로 `50 Hz` 보행·복구 정책을 학습하고 관측 정규화기 내장 ONNX로 추출한다.
 
 ---
 
@@ -9,60 +9,107 @@ Allegro Hand V6 Force 오른손(`allegro_hand_v6_f_right`, 5지 20 DOF)을 자�
 | 항목 | 사양 |
 | :--- | :--- |
 | **로봇 모델** | `allegro_hand_v6_f_right` (5지 20 DOF, 18 촉각 패드, BNO055 IMU, 총질량 `1.2072 kg`) |
-| **액추에이터** | ROBOTIS `DYNAMIXEL XC330-T288-T` (`11.1 V`, `0.92 N·m`, `65 RPM`, `1.150 N·m/A`, `288.35:1`) |
+| **액추에이터** | ROBOTIS `DYNAMIXEL XC330-T288-T` (`11.1 V`, 정지 토크 `0.92 N·m`, 무부하 `65 RPM`, `kt=1.52` 교정, 기어비 `288.35:1`) |
 | **정책 제어 주기** | `50 Hz` (`dt = 0.005 s`, `decimation = 4`) |
-| **관측 / 행동 차원** | Actor 관측 `69차원` (IMU + 20관절 위치/속도 + 직전 행동 + 속도 명령) / 행동 `20차원` |
-| **실기 배포 인터페이스** | `ah_v6_core` Python SDK (`HandFastMotion` UDP 300 Hz, Bridge 모드 `OpMode 5`, P-only `Ki=0, Kd=0`) |
+| **관측 / 행동 차원** | 보행 Actor `71D` (`66D` 고유수용 + `3D` 속도 명령 + `2D` 위상) → `20D` (`action_scale=0.5`)<br/>복구 Actor `66D` (IMU + 20관절 위치/속도 + 직전 행동) → `20D` (`action_scale=1.5`) |
+| **실기 배포 인터페이스** | `ah_v6_core` Python SDK (`HandFastMotion` UDP `300 Hz`, Bridge 모드 `OpMode 5`, P-only `Ki=0, Kd=0`, 전류 상한 `0.80 A`) |
 
 ---
 
-## 2. Python 가상환경 (`uv`)
+## 2. 패키지 구조
+
+```text
+thingdroid_rl/
+├── src/thingdroid_rl/
+│   ├── actuator/          # XC330-T288-T BAM 액추에이터 래퍼 및 파라미터 JSON (xc330_provisional)
+│   ├── robot/             # MJCF 에셋(thingdroid_right.xml, scene.xml) 및 HOME_FRAME SSOT
+│   └── tasks/
+│       ├── task_ids.py    # 7개 태스크 ID 리프 모듈 (순환 임포트 방지)
+│       ├── common/        # 공통 환경 빌더, DR, 커리큘럼, WarmStartOnPolicyRunner
+│       ├── locomotion/    # 보행 3종 (hermit_crab, omni.py 기반 spider/crab)
+│       └── recovery/      # RecoveryProfile SSOT 기반 패턴별 복구 3종 및 CEM waypoints/*.npz
+├── scripts/               # eval_checkpoint.py, eval_recovery.py, generate_recovery_waypoints.py 등
+├── checkpoints/           # Stage 1 6종 아카이브 (.pt + policy.onnx + params/*.yaml)
+└── tests/                 # 계약·임포트·물리·아카이브 ONNX 추론 테스트 (35 tests)
+```
+
+---
+
+## 3. 등록된 RL 태스크 및 Stage 1 체크포인트
+
+| 태스크 ID | 역할 / 스탠스 | 아카이브 디렉토리 (`checkpoints/`) | Stage 1 대표 성능 |
+| :--- | :--- | :--- | :--- |
+| `Mjlab-Locomotion-HermitCrab-ThingDroid` | 차동구동 보행 (`HOME_FRAME`) | `locomotion_hermit_crab/` (`model_1999.pt`) | 전 명령 `fall=0`, `Forward +Y +0.074 m/s` |
+| `Mjlab-Locomotion-Spider-ThingDroid` | 방사형 전방향 보행 (`SPIDER_HOME_FRAME`) | `locomotion_spider/` (`model_1999.pt`) | 전 방향 `fall=0`, `\|yaw\| ≤ 0.21 rad`, `Turn` 정밀 추종 |
+| `Mjlab-Locomotion-Crab-ThingDroid` | 광폭 횡개방 전방향 보행 (`CRAB_HOME_FRAME`) | `locomotion_crab/` (`model_1999.pt`) | 5지 완접지 `0.98~0.99`, `Crab ±X +0.092/-0.085 m/s` |
+| `Mjlab-Recovery-HermitCrab-ThingDroid` | `HOME_FRAME` 전도 복구 (`Flat` 별칭 호환) | `recovery_hermit_crab/` (`model_1999.pt`) | 5버킷 평균 `91.9~92.5%`, `palm=0` |
+| `Mjlab-Recovery-Spider-ThingDroid` | `SPIDER_HOME_FRAME` 전도 복구 | `recovery_spider/` (`model_2598.pt`) | 5버킷 평균 `81.2%` (`wrist_back 100%`), `palm=0` |
+| `Mjlab-Recovery-Crab-ThingDroid` | `CRAB_HOME_FRAME` 전도 복구 | `recovery_crab/` (`model_1999.pt`) | 5버킷 평균 **`96.2%`**, `dq_rms ≤ 0.010`, `palm=0` |
+
+---
+
+## 4. Python 가상환경 (`uv`)
 
 본 패키지는 독립된 로컬 가상환경(`thingdroid/thingdroid_rl/.venv`, Python `>=3.12, <3.13`)을 `uv`로 관리한다. CUDA 지원 GPU와 `uv`가 필요하다.
 
 ```bash
 # 워크스페이스 루트에서 실행
 uv sync --project thingdroid/thingdroid_rl
-
-# 또는 본 디렉토리(thingdroid/thingdroid_rl)에서 실행
-uv sync
 ```
 
 ---
 
-## 3. 2단계 구축 로드맵
+## 5. 주요 실행 명령
 
-현재 패키지는 초기 구축 단계이며, 아래 2단계로 구현을 진행한다.
-
-1. **Stage 1 — 임시 BAM 기반 RL 워크플로우 완결**:
-   - ROS 2 URDF(`allegro_hand_v6_f_right.urdf`) → MuJoCo MJCF(`thingdroid_right.xml`, `scene.xml`) 변환
-   - 임시 BAM 프로파일(`xc330_provisional`: `xl330` 마찰·`armature` + `XC330-T288-T`의 `kt`/`R`/`vin` 보정) 연동
-   - 평지 보행(`Mjlab-Velocity-Flat-ThingDroid`) 학습, 관측 정규화기 내장 ONNX 추출, CPU MuJoCo 리허설 검증
-2. **Stage 2 — 실측 BAM 파라미터 적용 및 Sim2Real 배포**:
-   - Rhoban BAM 공식 진자 벤치 실측으로 피팅한 `xc330_t288_t.json` 파라미터 적용 및 실기 UDP 지연 검증
-   - 험지(`Mjlab-Velocity-Rough-ThingDroid`) 및 도메인 무작위화 고도화
-   - `ah_v6_core` 기반 실기 배포 런타임(`../thingdroid/`) 연동
-
----
-
-## 4. 주요 실행 명령 (Stage 1 구현 완료 후 기준)
+모든 명령은 워크스페이스 최상위 루트(`/home/void/workspace/thingdroid_workspace`) 기준이다.
 
 ```bash
 # 등록된 태스크 목록 확인
 uv run --project thingdroid/thingdroid_rl list-envs
 
-# 평지 보행 학습
-uv run --project thingdroid/thingdroid_rl train Mjlab-Velocity-Flat-ThingDroid --env.scene.num-envs 2048
+# 보행 / 복구 본학습 (2000 iter, 2048 envs, scratch)
+uv run --project thingdroid/thingdroid_rl train Mjlab-Locomotion-Spider-ThingDroid \
+  --env.scene.num-envs 2048 --agent.max-iterations 2000 --agent.save-interval 200
 
-# 학습 정책 뷰어 재생
-uv run --project thingdroid/thingdroid_rl play Mjlab-Velocity-Flat-ThingDroid
+uv run --project thingdroid/thingdroid_rl train Mjlab-Recovery-Crab-ThingDroid \
+  --env.scene.num-envs 2048 --agent.max-iterations 2000 --agent.save-interval 200
 
-# 관측 정규화기 내장 ONNX 추출
-uv run --project thingdroid/thingdroid_rl python scripts/export.py Mjlab-Velocity-Flat-ThingDroid
+# Stage 2 Warm-Start 재학습 (가중치·정규화기 계승 + 커리큘럼 step=0 리셋)
+THINGDROID_WARM_START=1 uv run --project thingdroid/thingdroid_rl train Mjlab-Locomotion-Spider-ThingDroid \
+  --env.scene.num-envs 2048 --agent.resume True \
+  --agent.load-run <RUN_DIR> --agent.load-checkpoint model_1999.pt
 
-# CPU MuJoCo 정책 리허설
-uv run --project thingdroid/thingdroid_rl python scripts/infer_policy.py --walking output.onnx
+# 호스트 모니터 MuJoCo 네이티브 뷰어 재생
+uv run --project thingdroid/thingdroid_rl play Mjlab-Locomotion-Spider-ThingDroid \
+  --checkpoint-file thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_1999.pt \
+  --viewer native --num-envs 1
 
-# 단위 및 불변조건 테스트
-uv run --project thingdroid/thingdroid_rl --with pytest pytest tests/
+# 정량 평가 (보행 9방향 / 복구 5버킷)
+uv run --project thingdroid/thingdroid_rl python thingdroid/thingdroid_rl/scripts/eval_checkpoint.py \
+  --task Mjlab-Locomotion-Spider-ThingDroid --target all \
+  --checkpoint thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_1999.pt
+
+uv run --project thingdroid/thingdroid_rl python thingdroid/thingdroid_rl/scripts/eval_recovery.py \
+  --task Mjlab-Recovery-Crab-ThingDroid \
+  --checkpoint thingdroid/thingdroid_rl/checkpoints/recovery_crab/model_1999.pt
+
+# 복구 CEM 레퍼런스 웨이포인트 재생성
+uv run --project thingdroid/thingdroid_rl python thingdroid/thingdroid_rl/scripts/generate_recovery_waypoints.py \
+  --profile spider --seed 42
+
+# 정적 린트 및 전체 단위·계약·ONNX 테스트
+uv run --project thingdroid/thingdroid_rl ruff check thingdroid/thingdroid_rl
+uv run --project thingdroid/thingdroid_rl pytest thingdroid/thingdroid_rl/tests -v
 ```
+
+---
+
+## 6. 2단계 구축 로드맵
+
+1. **Stage 1 — 임시 BAM 기반 RL 워크플로우 완결 (완료)**:
+   - ROS 2 URDF → MuJoCo MJCF 변환 및 `xc330_provisional` (`OpMode 5`, `kt=1.52`) 연동
+   - 보행 3종 + 패턴별 복구 3종(총 6개 정책) `2000+ iter` 본학습, 정량 평가, `policy.onnx` 추출 및 `checkpoints/` 아카이브 정리 완료
+2. **Stage 2 — 실측 BAM 파라미터 적용 및 Sim2Real 배포 (예정)**:
+   - Rhoban BAM 공식 진자 벤치 실측으로 피팅한 `xc330_t288_t.json` 파라미터 적용
+   - **필수 재학습**: Stage 1 `checkpoints/`의 `.pt`를 Warm-Start 시작점으로 삼아 실측 BAM 기반 6종 정책 재학습 (실측 편차가 크면 `entropy_coef` 상향 또는 scratch 전환 검토)
+   - `ah_v6_core` 기반 실기 배포 런타임(`../thingdroid/`) 연동 및 Sim2Real 검증
