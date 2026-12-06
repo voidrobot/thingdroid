@@ -1,0 +1,152 @@
+//! Canonical Zenoh key expressions and JSON message payloads (SSOT).
+
+use serde::{Deserialize, Serialize};
+
+pub const NUM_JOINTS: usize = 20;
+pub const HAL_PROTOCOL_VERSION: u32 = 1;
+
+// Zenoh key expressions
+pub const KEY_CMD_VEL: &str = "td/cmd/vel";
+pub const KEY_CMD_MODE: &str = "td/cmd/mode";
+pub const KEY_SENSORS: &str = "td/sensors";
+pub const KEY_SAFETY_FALL: &str = "td/safety/fall";
+pub const KEY_STATE: &str = "td/state";
+pub const KEY_HAL_HELLO: &str = "td/hal/hello";
+pub const KEY_HAL_STEP: &str = "td/hal/step";
+pub const KEY_SIM_DISTURB: &str = "td/sim/disturb";
+
+/// Supported locomotion/recovery gait stances.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GaitMode {
+    HermitCrab,
+    #[default]
+    Spider,
+    Crab,
+}
+
+impl GaitMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Spider => Self::Crab,
+            Self::Crab => Self::HermitCrab,
+            Self::HermitCrab => Self::Spider,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HermitCrab => "hermit_crab",
+            Self::Spider => "spider",
+            Self::Crab => "crab",
+        }
+    }
+}
+
+/// High-level state name published in telemetry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateName {
+    IdleLimp,
+    StandingUp,
+    Walking,
+    Transitioning,
+    FallenLimp,
+    Recovering,
+    Fault,
+}
+
+/// Velocity command (`teleop` -> `robotd`).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct CmdVel {
+    pub vx: f64,
+    pub vy: f64,
+    pub wz: f64,
+    pub seq: u64,
+}
+
+/// Discrete mode/safety command (`teleop` -> `robotd`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ModeCommand {
+    Stand,
+    SetGait { gait: GaitMode },
+    Limp,
+    Recover,
+    EStop,
+    ResetFault,
+}
+
+/// 50 Hz sensor frame broadcast (`robotd` -> `falld` and monitors).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SensorTelemetry {
+    pub positions: [f64; NUM_JOINTS],
+    pub velocities: [f64; NUM_JOINTS],
+    pub gyro: [f64; 3],
+    pub projected_gravity: [f64; 3],
+    pub seq: u64,
+}
+
+/// 50 Hz fall/landing status published by independent `thingdroid-falld`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FallStatus {
+    pub fallen: bool,
+    pub landed: bool,
+    pub cos_g: f64,
+    pub gyro_norm: f64,
+    pub seq: u64,
+}
+
+/// 20 Hz robot telemetry (`robotd` -> `falld`, `teleop`, monitors).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RobotTelemetry {
+    pub state: StateName,
+    pub gait: GaitMode,
+    pub fault: Option<String>,
+    pub cmd_vel: [f64; 3],
+    pub loop_dt_ms: f64,
+    pub seq: u64,
+}
+
+/// HAL handshake request (`SimHal` -> `mujoco_sim_node.py`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HalHelloReq {
+    pub protocol: u32,
+    pub joints: usize,
+}
+
+/// HAL handshake response (`mujoco_sim_node.py` -> `SimHal`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HalHelloResp {
+    pub protocol: u32,
+    pub joints: usize,
+}
+
+/// 50 Hz HAL step command (`SimHal` -> `mujoco_sim_node.py`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct HalStepReq {
+    pub targets: [f64; NUM_JOINTS],
+    pub kp: u16,
+    pub max_current_a: f64,
+    pub torque_enabled: bool,
+}
+
+/// 50 Hz HAL step feedback (`mujoco_sim_node.py` -> `SimHal`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct HalStepResp {
+    pub positions: [f64; NUM_JOINTS],
+    pub velocities: [f64; NUM_JOINTS],
+    pub gyro: [f64; 3],
+    pub projected_gravity: [f64; 3],
+    pub fault_flags: u32,
+}
+
+/// Simulator disturbance / fall injection command (for E2E testing).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SimDisturbCmd {
+    /// Knock the robot onto its side/palm to test fall detection and recovery.
+    KnockOver { roll_deg: f64, pitch_deg: f64 },
+    /// Reset simulator to flat palm-down q=0 pose.
+    ResetFlatPalm,
+}

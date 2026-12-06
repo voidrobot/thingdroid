@@ -112,4 +112,4 @@ uv run --project thingdroid/thingdroid_rl pytest thingdroid/thingdroid_rl/tests 
 2. **Stage 2 — 실측 BAM 파라미터 적용 및 Sim2Real 배포 (예정)**:
    - Rhoban BAM 공식 진자 벤치 실측으로 피팅한 `xc330_t288_t.json` 파라미터 적용
    - **필수 재학습**: Stage 1 `checkpoints/`의 `.pt`를 Warm-Start 시작점으로 삼아 실측 BAM 기반 6종 정책 재학습 (실측 편차가 크면 `entropy_coef` 상향 또는 scratch 전환 검토)
-   - `ah_v6_core` 기반 실기 배포 런타임(`../thingdroid/`) 연동 및 Sim2Real 검증
+   - `ah_v6_core` 기반 실기 배포 런타임(`../thingdroid_runtime/`) 연동 및 Sim2Real 검증

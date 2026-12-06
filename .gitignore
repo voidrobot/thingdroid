@@ -73,3 +73,6 @@ log/
 *.log
 *.tmp
 *.bak
+
+# Rust build artifacts
+target/

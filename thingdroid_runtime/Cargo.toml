@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/thingdroid-ipc",
+    "crates/thingdroid-core",
+    "crates/thingdroid-robotd",
+    "crates/thingdroid-falld",
+    "crates/thingdroid-teleop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+arc-swap = "1"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.28"
+gilrs = "0.11"
+ort = { version = "=2.0.0-rc.11", default-features = false, features = ["load-dynamic"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal", "sync"] }
+toml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zenoh = "1"

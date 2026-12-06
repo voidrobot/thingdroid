@@ -1,0 +1,85 @@
+//! Runtime configuration loader (`config/default.toml`).
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use thingdroid_ipc::GaitMode;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("failed to read config {path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("failed to parse TOML config {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        source: toml::de::Error,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PolicyPaths {
+    pub locomotion_hermit_crab: PathBuf,
+    pub locomotion_spider: PathBuf,
+    pub locomotion_crab: PathBuf,
+    pub recovery_hermit_crab: PathBuf,
+    pub recovery_spider: PathBuf,
+    pub recovery_crab: PathBuf,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RuntimeConfig {
+    pub zenoh_endpoint: String,
+    pub default_gait: GaitMode,
+    pub auto_recover: bool,
+    pub control_hz: u32,
+    pub kp: u16,
+    pub max_current_a: f64,
+    pub cmd_vel_timeout_s: f64,
+    pub fall_status_timeout_s: f64,
+    pub checkpoints_dir: PathBuf,
+    pub policies: PolicyPaths,
+}
+
+impl RuntimeConfig {
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let raw = std::fs::read_to_string(path).map_err(|source| ConfigError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let mut cfg: Self = toml::from_str(&raw).map_err(|source| ConfigError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        // Resolve relative `checkpoints_dir` against the runtime root (parent of `config/`).
+        if cfg.checkpoints_dir.is_relative() {
+            let base = path
+                .parent()
+                .and_then(|p| p.parent())
+                .unwrap_or_else(|| Path::new("."));
+            cfg.checkpoints_dir = base.join(&cfg.checkpoints_dir);
+        }
+        Ok(cfg)
+    }
+
+    pub fn locomotion_onnx(&self, gait: GaitMode) -> PathBuf {
+        let rel = match gait {
+            GaitMode::HermitCrab => &self.policies.locomotion_hermit_crab,
+            GaitMode::Spider => &self.policies.locomotion_spider,
+            GaitMode::Crab => &self.policies.locomotion_crab,
+        };
+        self.checkpoints_dir.join(rel)
+    }
+
+    pub fn recovery_onnx(&self, gait: GaitMode) -> PathBuf {
+        let rel = match gait {
+            GaitMode::HermitCrab => &self.policies.recovery_hermit_crab,
+            GaitMode::Spider => &self.policies.recovery_spider,
+            GaitMode::Crab => &self.policies.recovery_crab,
+        };
+        self.checkpoints_dir.join(rel)
+    }
+}

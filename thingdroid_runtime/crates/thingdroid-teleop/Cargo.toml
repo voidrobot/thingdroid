@@ -1,0 +1,16 @@
+[package]
+name = "thingdroid-teleop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+clap.workspace = true
+crossterm.workspace = true
+gilrs.workspace = true
+serde_json.workspace = true
+thingdroid-ipc = { path = "../thingdroid-ipc" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zenoh.workspace = true

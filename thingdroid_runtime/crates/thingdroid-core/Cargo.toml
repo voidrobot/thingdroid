@@ -1,0 +1,16 @@
+[package]
+name = "thingdroid-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ort.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thingdroid-ipc = { path = "../thingdroid-ipc" }
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+zenoh.workspace = true
