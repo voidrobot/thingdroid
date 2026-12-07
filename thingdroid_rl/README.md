@@ -40,7 +40,7 @@ thingdroid_rl/
 | 태스크 ID | 역할 / 스탠스 | 아카이브 디렉토리 (`checkpoints/`) | Stage 1 대표 성능 |
 | :--- | :--- | :--- | :--- |
 | `Mjlab-Locomotion-HermitCrab-ThingDroid` | 차동구동 보행 (`HOME_FRAME`) | `locomotion_hermit_crab/` (`model_2598.pt`) | 전 명령 `fall=0`, `Forward +Y +0.069 m/s`, 정지 `dq_rms=0.012` |
-| `Mjlab-Locomotion-Spider-ThingDroid` | 방사형 전방향 보행 (`SPIDER_HOME_FRAME`) | `locomotion_spider/` (`model_2997.pt`) | 전 방향 `fall=0`, `Stand(0)` `peak_h ≤ 0.7 mm`, 정지 `dq_rms=0.488` |
+| `Mjlab-Locomotion-Spider-ThingDroid` | 방사형 전방향 보행 (`SPIDER_HOME_FRAME`) | `locomotion_spider/` (`model_2597.pt`) | 전 방향 `fall=0`, `Forward +Y +0.109 m/s` (`yaw -1.7°`), `Crab ±X ±0.105 m/s` (`|yaw| ≤ 0.4°`), 정지 `dq_rms=0.0041` |
 | `Mjlab-Locomotion-Crab-ThingDroid` | 광폭 횡개방 전방향 보행 (`CRAB_HOME_FRAME`) | `locomotion_crab/` (`model_2598.pt`) | 전 방향 `fall=0`, `Crab ±X +0.082/-0.089 m/s`, 정지 `dq_rms=0.015` |
 | `Mjlab-Recovery-HermitCrab-ThingDroid` | `HOME_FRAME` 전도 복구 (`Flat` 별칭 호환) | `recovery_hermit_crab/` (`model_1999.pt`) | 5버킷 평균 `91.9~92.5%`, `palm=0` |
 | `Mjlab-Recovery-Spider-ThingDroid` | `SPIDER_HOME_FRAME` 전도 복구 | `recovery_spider/` (`model_2598.pt`) | 5버킷 평균 `81.2%` (`wrist_back 100%`), `palm=0` |
@@ -82,13 +82,13 @@ THINGDROID_WARM_START=1 uv run --project thingdroid/thingdroid_rl train Mjlab-Lo
 
 # 호스트 모니터 MuJoCo 네이티브 뷰어 재생
 uv run --project thingdroid/thingdroid_rl play Mjlab-Locomotion-Spider-ThingDroid \
-  --checkpoint-file thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_2997.pt \
+  --checkpoint-file thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_2597.pt \
   --viewer native --num-envs 1
 
 # 정량 평가 (보행 9방향 / 복구 5버킷)
 uv run --project thingdroid/thingdroid_rl python thingdroid/thingdroid_rl/scripts/eval_checkpoint.py \
   --task Mjlab-Locomotion-Spider-ThingDroid --target all \
-  --checkpoint thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_2997.pt
+  --checkpoint thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_2597.pt
 
 uv run --project thingdroid/thingdroid_rl python thingdroid/thingdroid_rl/scripts/eval_recovery.py \
   --task Mjlab-Recovery-Crab-ThingDroid \

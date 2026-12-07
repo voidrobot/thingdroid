@@ -63,7 +63,7 @@ from thingdroid_rl.tasks.locomotion.rewards import (
     ref_gait_tracking,
     self_collision_penalty,
     standing_contact_all,
-    standing_joint_vel_l2,
+    standing_joint_stillness,
     standing_pose,
     standing_stillness,
     stillness_penalty,
@@ -430,13 +430,13 @@ def make_locomotion_env_cfg(
             ),
             "standing_contact_all": RewardTermCfg(
                 func=standing_contact_all,
-                weight=1.5,
+                weight=2.5,
                 params={"sensor_name": "feet_ground_contact", "command_name": "twist"},
             ),
-            "standing_joint_vel_l2": RewardTermCfg(
-                func=standing_joint_vel_l2,
+            "standing_joint_stillness": RewardTermCfg(
+                func=standing_joint_stillness,
                 weight=0.0,
-                params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
+                params={"command_name": "twist", "std": 0.15, "asset_cfg": SceneEntityCfg("robot")},
             ),
         }
     )
@@ -581,14 +581,14 @@ def make_locomotion_env_cfg(
                 ),
             },
         )
-        cfg.curriculum["standing_joint_vel_ramp"] = CurriculumTermCfg(
+        cfg.curriculum["standing_joint_stillness_ramp"] = CurriculumTermCfg(
             func=reward_weight,
             params={
-                "reward_name": "standing_joint_vel_l2",
+                "reward_name": "standing_joint_stillness",
                 "weight_stages": (
                     RewardWeightStage(step=0, weight=0.0),
-                    RewardWeightStage(step=1400 * NUM_STEPS_PER_ENV, weight=-0.25),
-                    RewardWeightStage(step=1800 * NUM_STEPS_PER_ENV, weight=-0.50),
+                    RewardWeightStage(step=1400 * NUM_STEPS_PER_ENV, weight=1.5),
+                    RewardWeightStage(step=1800 * NUM_STEPS_PER_ENV, weight=2.5),
                 ),
             },
         )

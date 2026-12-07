@@ -638,6 +638,19 @@ def standing_contact_all(
     return is_standing * (sensor.data.found > 0).float().mean(dim=1)
 
 
+def standing_joint_stillness(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    std: float = 0.15,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
+) -> torch.Tensor:
+    """Bounded positive Gaussian reward for near-zero joint velocity exclusively when standing."""
+    asset = env.scene[asset_cfg.name]
+    is_standing = (~is_moving_cmd(env, command_name=command_name)).float()
+    dq_mse = torch.mean(torch.square(asset.data.joint_vel), dim=1)
+    return is_standing * torch.exp(-dq_mse / (std * std))
+
+
 def standing_joint_vel_l2(
     env: ManagerBasedRlEnv,
     command_name: str = "twist",
