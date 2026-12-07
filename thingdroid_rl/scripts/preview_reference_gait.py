@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import json
+import math
 import time
 
 import mujoco
 import numpy as np
 
+from thingdroid_rl.actuator.xc330_bam import XC330_DEFAULT_ERROR_GAIN, XC330_PROVISIONAL_JSON
 from thingdroid_rl.robot import FINGER_TIP_RADIUS_M, FINGER_TIP_SITES, THINGDROID_SCENE_XML
 from thingdroid_rl.tasks.locomotion import (
-    HERMIT_CRAB_GAIT_FREQ,
     get_locomotion_profile,
     get_reference_gait,
     load_cem_reference_gait,
@@ -18,6 +20,71 @@ from thingdroid_rl.tasks.locomotion import (
 
 CONTROL_DT = 0.02  # 50 Hz policy control rate
 SIM_DT = 0.005  # Matches ManagerBasedRlEnvCfg sim.mujoco.timestep
+BAM_VIN = 11.1
+BAM_KP_FW = 600.0
+BAM_MAX_CURRENT_A = 0.80
+
+
+def _configure_bam_opmode5_model(m: mujoco.MjModel) -> dict[str, float]:
+    """Configure CPU MuJoCo model to match BAM OpMode 5 (`xc330_provisional.json`) physics."""
+    raw = json.loads(XC330_PROVISIONAL_JSON.read_text(encoding="utf-8"))
+    kt = float(raw["kt"])
+    r_ohm = float(raw["R"])
+    force_limit = BAM_VIN * kt / r_ohm
+
+    m.actuator_gaintype[:] = mujoco.mjtGain.mjGAIN_FIXED
+    m.actuator_gainprm[:, 0] = 1.0
+    m.actuator_biastype[:] = mujoco.mjtBias.mjBIAS_NONE
+    m.actuator_biasprm[:] = 0.0
+    m.actuator_ctrllimited[:] = 0
+    m.actuator_ctrlrange[:, 0] = -force_limit
+    m.actuator_ctrlrange[:, 1] = force_limit
+    m.actuator_forcerange[:, 0] = -force_limit
+    m.actuator_forcerange[:, 1] = force_limit
+    m.jnt_actfrclimited[1:] = 0
+
+    m.dof_armature[6:] = float(raw["armature"])
+    m.dof_frictionloss[6:] = float(raw["friction_base"])
+    m.dof_damping[6:] = float(raw["friction_viscous"])
+    m.dof_solref[6:] = [-5e4, -2e2]
+    m.dof_solimp[6:] = [0.99, 0.9999, 0.001, 0.5, 2.0]
+    for g_id in range(m.ngeom):
+        gname = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g_id) or ""
+        if gname.endswith("_tip_collision"):
+            m.geom_condim[g_id] = 3
+            m.geom_friction[g_id, 0] = 1.0
+        elif gname.endswith("_collision"):
+            m.geom_condim[g_id] = 1
+
+    return {
+        "kt": kt,
+        "r_ohm": r_ohm,
+        "force_limit": force_limit,
+        "friction_base": float(raw["friction_base"]),
+        "load_friction_motor": float(raw["load_friction_motor"]),
+        "delay_substeps": float(max(1, round(float(raw.get("command_delay", 0.010)) / SIM_DT))),
+    }
+
+
+def _compute_bam_opmode5_torque(
+    m: mujoco.MjModel,
+    q_target: np.ndarray,
+    q: np.ndarray,
+    dq: np.ndarray,
+    bam_p: dict[str, float],
+) -> np.ndarray:
+    duty = (q_target - q) * BAM_KP_FW * XC330_DEFAULT_ERROR_GAIN
+    back_emf = bam_p["kt"] * dq
+    i_drop = bam_p["r_ohm"] * BAM_MAX_CURRENT_A
+    duty = np.clip(duty, (back_emf - i_drop) / BAM_VIN, (back_emf + i_drop) / BAM_VIN)
+    duty = np.clip(duty, -1.0, 1.0)
+    tau = np.clip(
+        bam_p["kt"] * (BAM_VIN * duty - back_emf) / bam_p["r_ohm"],
+        -bam_p["force_limit"],
+        bam_p["force_limit"],
+    )
+    m.dof_frictionloss[6:] = bam_p["friction_base"] + bam_p["load_friction_motor"] * np.abs(tau)
+    return tau
 
 
 def _yaw_from_quat(q: np.ndarray) -> float:
@@ -41,16 +108,20 @@ def _resolve_joint_and_actuator_maps(m: mujoco.MjModel) -> tuple[list[int], list
 
 def _run_open_loop_physics_check(
     m: mujoco.MjModel,
+    bam_p: dict[str, float],
     q_traj: np.ndarray,
     init_pos: np.ndarray,
     init_quat: np.ndarray,
     freq: float,
+    min_height_term: float,
     duration_s: float = 5.0,
 ) -> dict[str, object]:
-    """Run open-loop PD tracking on the floor at true physics time base."""
+    """Run open-loop BAM OpMode 5 tracking on the floor at true physics time base."""
     m.opt.timestep = SIM_DT
     substeps = max(1, round(CONTROL_DT / m.opt.timestep))
     ctrl_dt = substeps * m.opt.timestep
+    warmup_steps = max(1, round(1.0 / (freq * ctrl_dt)))
+    delay_n = int(bam_p["delay_substeps"])
 
     d = mujoco.MjData(m)
     qpos_adrs, act_ids = _resolve_joint_and_actuator_maps(m)
@@ -65,10 +136,10 @@ def _run_open_loop_physics_check(
     d.qpos[3:7] = init_quat
     for i, adr in enumerate(qpos_adrs):
         d.qpos[adr] = q_traj[0, i]
-    for i, aid in enumerate(act_ids):
-        d.ctrl[aid] = q_traj[0, i]
+    d.ctrl[:] = 0.0
     mujoco.mj_forward(m, d)
 
+    delay_buf = [q_traj[0].copy() for _ in range(delay_n)]
     start_xy = d.qpos[:2].copy()
     prev_yaw = _yaw_from_quat(d.qpos[3:7])
     cum_yaw = 0.0
@@ -87,17 +158,22 @@ def _run_open_loop_physics_check(
         i1 = (i0 + 1) % num_phases
         alpha = fidx - int(fidx)
         q_des = (1.0 - alpha) * q_traj[i0] + alpha * q_traj[i1]
-        for i, aid in enumerate(act_ids):
-            d.ctrl[aid] = q_des[i]
         for _ in range(substeps):
+            delay_buf.append(q_des)
+            q_delayed = delay_buf.pop(0)
+            q_cur = np.array([d.qpos[adr] for adr in qpos_adrs], dtype=np.float64)
+            dq_cur = d.qvel[6:26]
+            tau = _compute_bam_opmode5_torque(m, q_delayed, q_cur, dq_cur, bam_p)
+            for i, aid in enumerate(act_ids):
+                d.ctrl[aid] = tau[i]
             mujoco.mj_step(m, d)
         z_min = min(z_min, float(d.qpos[2]))
         cur_yaw = _yaw_from_quat(d.qpos[3:7])
-        cum_yaw += float(np.arctan2(np.sin(cur_yaw - prev_yaw), np.cos(cur_yaw - prev_yaw)))
+        cum_yaw += math.atan2(math.sin(cur_yaw - prev_yaw), math.cos(cur_yaw - prev_yaw))
         prev_yaw = cur_yaw
         for bid in knk_ids:
             knk_min = min(knk_min, float(d.xpos[bid, 2]))
-        if step >= 25:
+        if step >= warmup_steps:
             for f, sid in enumerate(tip_ids):
                 peak_h[f] = max(peak_h[f], max(0.0, float(d.site_xpos[sid, 2] - FINGER_TIP_RADIUS_M)))
         _, x, y, _ = d.qpos[3:7]
@@ -115,7 +191,7 @@ def _run_open_loop_physics_check(
         "knuckle_z_min_m": round(knk_min, 4),
         "min_up_z": round(min_up_z, 3),
         "peak_h_mm": [round(float(x * 1000.0), 1) for x in peak_h],
-        "fell": bool(min_up_z < 0.5 or z_min < 0.08),
+        "fell": bool(min_up_z < 0.5 or z_min < min_height_term),
     }
 
 
@@ -127,10 +203,10 @@ def main() -> None:
         choices=("forward", "backward", "crab_pos", "crab_neg", "turn_pos", "turn_neg"),
         default="forward",
     )
-    parser.add_argument("--freq", type=float, default=HERMIT_CRAB_GAIT_FREQ, help="Gait cycle frequency (Hz).")
-    parser.add_argument("--stride", type=float, default=0.028, help="Linear stride length (m).")
-    parser.add_argument("--yaw-stride", type=float, default=0.28, help="Yaw turn stride magnitude (rad).")
-    parser.add_argument("--lift", type=float, default=0.025, help="Swing tip lift height (m).")
+    parser.add_argument("--freq", type=float, default=None, help="Gait cycle frequency (Hz, defaults to profile).")
+    parser.add_argument("--stride", type=float, default=None, help="Linear stride length (m, defaults to profile).")
+    parser.add_argument("--yaw-stride", type=float, default=None, help="Yaw turn stride magnitude (rad).")
+    parser.add_argument("--lift", type=float, default=None, help="Swing tip lift height (m, defaults to profile).")
     parser.add_argument(
         "--mode",
         choices=("kinematic", "physics"),
@@ -138,6 +214,7 @@ def main() -> None:
         help="'kinematic' fixes root; 'physics' runs open-loop PD on floor.",
     )
     parser.add_argument("--use-cem", action="store_true", help="Load CEM-optimized trajectory from references/*.npz.")
+    parser.add_argument("--hide-ui", action="store_true", help="Hide MuJoCo left/right GUI sidebars.")
     parser.add_argument("--headless-check", action="store_true", help="Print kinematic + 5s physics metrics and exit.")
     args = parser.parse_args()
 
@@ -156,12 +233,22 @@ def main() -> None:
             yaw_stride_rad=args.yaw_stride,
             lift_height=args.lift,
         )
-        freq = float(args.freq)
+        freq = float(profile.gait_freq if args.freq is None else args.freq)
         print(f"Kinematic metrics: {metrics}")
 
     m = mujoco.MjModel.from_xml_path(str(THINGDROID_SCENE_XML))
-    phys = _run_open_loop_physics_check(m, q_traj, init_pos, init_quat, freq=freq, duration_s=5.0)
-    print(f"Open-loop 5s physics: {phys}")
+    bam_p = _configure_bam_opmode5_model(m)
+    phys = _run_open_loop_physics_check(
+        m,
+        bam_p,
+        q_traj,
+        init_pos,
+        init_quat,
+        freq=freq,
+        min_height_term=profile.min_height_termination,
+        duration_s=5.0,
+    )
+    print(f"Open-loop 5s BAM OpMode 5 physics: {phys}")
     if args.headless_check:
         return
 
@@ -178,12 +265,17 @@ def main() -> None:
     d.qpos[3:7] = init_quat
     for i, adr in enumerate(qpos_adrs):
         d.qpos[adr] = q_traj[0, i]
-    for i, aid in enumerate(act_ids):
-        d.ctrl[aid] = q_traj[0, i]
+    d.ctrl[:] = 0.0
     mujoco.mj_forward(m, d)
 
+    delay_buf = [q_traj[0].copy() for _ in range(int(bam_p["delay_substeps"]))]
     num_phases = q_traj.shape[0]
-    with mj_viewer.launch_passive(m, d) as viewer:
+    with mj_viewer.launch_passive(
+        m,
+        d,
+        show_left_ui=not args.hide_ui,
+        show_right_ui=not args.hide_ui,
+    ) as viewer:
         sim_t = 0.0
         while viewer.is_running():
             t_loop = time.perf_counter()
@@ -202,9 +294,14 @@ def main() -> None:
                     d.qpos[adr] = q_des[i]
                 mujoco.mj_forward(m, d)
             else:
-                for i, aid in enumerate(act_ids):
-                    d.ctrl[aid] = q_des[i]
                 for _ in range(substeps):
+                    delay_buf.append(q_des)
+                    q_delayed = delay_buf.pop(0)
+                    q_cur = np.array([d.qpos[adr] for adr in qpos_adrs], dtype=np.float64)
+                    dq_cur = d.qvel[6:26]
+                    tau = _compute_bam_opmode5_torque(m, q_delayed, q_cur, dq_cur, bam_p)
+                    for i, aid in enumerate(act_ids):
+                        d.ctrl[aid] = tau[i]
                     mujoco.mj_step(m, d)
             sim_t += ctrl_dt
             viewer.sync()

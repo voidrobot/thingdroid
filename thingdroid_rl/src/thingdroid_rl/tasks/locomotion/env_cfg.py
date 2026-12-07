@@ -56,6 +56,7 @@ from thingdroid_rl.tasks.locomotion.rewards import (
     action_acc_l2,
     ang_progress,
     base_height_l2,
+    ema_foot_propulsion_penalty,
     ema_ortho_vel_penalty,
     ema_yaw_drift_penalty,
     imitation_gated_linear_velocity,
@@ -81,6 +82,13 @@ def _load_cem_calibration(
     if not profile.references_npz.is_file():
         return {}, None
     data = np.load(profile.references_npz, allow_pickle=False)
+    if "gait_freq" in data:
+        cem_freq = float(data["gait_freq"])
+        if not math.isclose(cem_freq, profile.gait_freq, abs_tol=1e-2):
+            raise ValueError(
+                f"CEM artifact {profile.references_npz} gait_freq={cem_freq:.3f} Hz does not "
+                f"match profile.gait_freq={profile.gait_freq:.3f} Hz. Regenerate with --freq {profile.gait_freq}."
+            )
     dirs = [str(d) for d in data["directions"].tolist()]
     v_par = data["v_par"]
     wz_mean = data["wz_mean"]
@@ -285,7 +293,7 @@ def make_locomotion_env_cfg(
                     "command_name": "twist",
                     "std": 0.10,
                     "min_style_scale": 0.4,
-                    "imitation_std": 0.16,
+                    "imitation_std": 0.28,
                     "frequency": prof.gait_freq,
                     "asset_cfg": SceneEntityCfg("robot", joint_names=(ALL_JOINTS_PATTERN,)),
                 },
@@ -306,7 +314,7 @@ def make_locomotion_env_cfg(
                     "stride": prof.stride,
                     "yaw_stride_rad": prof.yaw_stride_rad,
                     "lift_height": prof.lift_height,
-                    "std": 0.14,
+                    "std": 0.25,
                     "moving_only": True,
                     "asset_cfg": SceneEntityCfg("robot", joint_names=(r"^joint[1-4].*",)),
                 },
@@ -321,7 +329,7 @@ def make_locomotion_env_cfg(
                     "stride": prof.stride,
                     "yaw_stride_rad": prof.yaw_stride_rad,
                     "lift_height": prof.lift_height,
-                    "std": 0.12,
+                    "std": 0.22,
                     "moving_only": True,
                     "asset_cfg": SceneEntityCfg("robot", joint_names=(r"^joint0.*",)),
                 },
@@ -370,6 +378,17 @@ def make_locomotion_env_cfg(
                 func=ema_ortho_vel_penalty,
                 weight=0.0,
                 params={"command_name": "twist", "tau_s": 0.8, "asset_cfg": SceneEntityCfg("robot")},
+            ),
+            "ema_foot_propulsion": RewardTermCfg(
+                func=ema_foot_propulsion_penalty,
+                weight=0.0,
+                params={
+                    "sensor_name": "feet_ground_contact",
+                    "command_name": "twist",
+                    "tau_s": 0.8,
+                    "f_prop_min": 0.12,
+                    "asset_cfg": SceneEntityCfg("robot"),
+                },
             ),
             "yaw_drift": RewardTermCfg(
                 func=yaw_drift_penalty,
@@ -573,6 +592,17 @@ def make_locomotion_env_cfg(
                     RewardWeightStage(step=0, weight=0.0),
                     RewardWeightStage(step=600 * NUM_STEPS_PER_ENV, weight=-15.0),
                     RewardWeightStage(step=1300 * NUM_STEPS_PER_ENV, weight=-30.0),
+                ),
+            },
+        )
+        cfg.curriculum["ema_foot_propulsion_ramp"] = CurriculumTermCfg(
+            func=reward_weight,
+            params={
+                "reward_name": "ema_foot_propulsion",
+                "weight_stages": (
+                    RewardWeightStage(step=0, weight=0.0),
+                    RewardWeightStage(step=300 * NUM_STEPS_PER_ENV, weight=-1.0),
+                    RewardWeightStage(step=600 * NUM_STEPS_PER_ENV, weight=-2.0),
                 ),
             },
         )

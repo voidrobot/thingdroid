@@ -23,6 +23,7 @@ import mujoco
 import numpy as np
 import torch
 from mjlab.envs import ManagerBasedRlEnv
+from mjlab.utils.lab_api.math import quat_apply
 
 from thingdroid_rl.robot import FINGER_TIP_RADIUS_M, FINGER_TIP_SITES, THINGDROID_RIGHT_XML
 from thingdroid_rl.tasks.locomotion import (
@@ -38,15 +39,15 @@ from thingdroid_rl.tasks.locomotion import (
 
 # 22D search bounds: [Δsx(5), Δsy(5), Δlift(5), Δphase(5), Δpitch_deg(1), Δroll_deg(1)]
 _THETA_LO = np.array(
-    [-0.025] * 5 + [-0.025] * 5 + [-0.008] * 5 + [-0.08] * 5 + [-6.0, -6.0],
+    [-0.035] * 5 + [-0.035] * 5 + [-0.008] * 5 + [-0.08] * 5 + [-6.0, -6.0],
     dtype=np.float64,
 )
 _THETA_HI = np.array(
-    [+0.025] * 5 + [+0.025] * 5 + [+0.014] * 5 + [+0.08] * 5 + [+6.0, +6.0],
+    [+0.035] * 5 + [+0.035] * 5 + [+0.016] * 5 + [+0.08] * 5 + [+6.0, +6.0],
     dtype=np.float64,
 )
 _INIT_STD = np.array(
-    [0.012] * 5 + [0.012] * 5 + [0.005] * 5 + [0.04] * 5 + [2.5, 2.5],
+    [0.016] * 5 + [0.016] * 5 + [0.006] * 5 + [0.04] * 5 + [2.5, 2.5],
     dtype=np.float64,
 )
 _MIN_STD = np.array(
@@ -84,7 +85,7 @@ def _solve_ik_worker(
 def _bam_profile_sha256() -> str:
     bam_json = (
         Path(__file__).resolve().parents[1]
-        / "src/thingdroid_rl/actuator/profiles/xc330_provisional.json"
+        / "src/thingdroid_rl/actuator/params/xc330_provisional.json"
     )
     if not bam_json.is_file():
         return "unknown"
@@ -123,6 +124,7 @@ def _rollout_candidates(
     device = env.device
     num_envs = env.num_envs
     robot = env.scene["robot"]
+    feet_sensor = env.scene["feet_ground_contact"]
     palm_sensor = env.scene["palm_ground_contact"]
     default_q = robot.data.default_joint_pos[0]
     step_dt = float(env.step_dt)
@@ -141,17 +143,31 @@ def _rollout_candidates(
 
     total_steps = max(1, round(float(cycles) / (gait_freq * step_dt)))
     warmup_steps = max(1, round(float(warmup_cycles) / (gait_freq * step_dt)))
-    eval_steps = max(1, total_steps - warmup_steps)
 
     vx_acc = torch.zeros(num_envs, device=device)
     vy_acc = torch.zeros(num_envs, device=device)
     wz_acc = torch.zeros(num_envs, device=device)
     peak_h = torch.zeros((num_envs, 5), device=device)
+    fprop_acc = torch.zeros((num_envs, 5), device=device)
+    min_up_z = torch.ones(num_envs, device=device)
     ever_fell = torch.zeros(num_envs, dtype=torch.bool, device=device)
     ever_palm = torch.zeros(num_envs, dtype=torch.bool, device=device)
-    yaw_start = torch.zeros(num_envs, device=device)
+    prev_yaw = _yaw_from_quat_batch(robot.data.root_link_quat_w)
+    cum_yaw = torch.zeros(num_envs, device=device)
+    alive_eval_steps = torch.zeros(num_envs, device=device)
     q_obs_acc = torch.zeros((num_envs, num_phases, 20), device=device)
-    q_obs_cnt = torch.zeros((num_phases,), device=device)
+    q_obs_cnt = torch.zeros((num_envs, num_phases), device=device)
+
+    cmd_vec_b = torch.zeros((num_envs, 3), device=device)
+    if direction == "forward":
+        cmd_vec_b[:, 1] = 1.0
+    elif direction == "backward":
+        cmd_vec_b[:, 1] = -1.0
+    elif direction == "crab_pos":
+        cmd_vec_b[:, 0] = 1.0
+    elif direction == "crab_neg":
+        cmd_vec_b[:, 0] = -1.0
+    is_linear_dir = direction in ("forward", "backward", "crab_pos", "crab_neg")
 
     for t in range(total_steps):
         phi = (t * step_dt * gait_freq) % 1.0
@@ -166,75 +182,116 @@ def _rollout_candidates(
         ever_fell |= terminated.bool()
 
         if t == warmup_steps - 1:
-            yaw_start = _yaw_from_quat_batch(robot.data.root_link_quat_w)
+            prev_yaw = _yaw_from_quat_batch(robot.data.root_link_quat_w)
 
         if t >= warmup_steps:
+            alive = ~ever_fell
+            alive_f = alive.float()
+            alive_eval_steps += alive_f
             lin_b = robot.data.root_link_lin_vel_b
             ang_b = robot.data.root_link_ang_vel_b
-            vx_acc += lin_b[:, 0]
-            vy_acc += lin_b[:, 1]
-            wz_acc += ang_b[:, 2]
+            vx_acc += lin_b[:, 0] * alive_f
+            vy_acc += lin_b[:, 1] * alive_f
+            wz_acc += ang_b[:, 2] * alive_f
+            cur_yaw = _yaw_from_quat_batch(robot.data.root_link_quat_w)
+            cum_yaw += _wrap_pi(cur_yaw - prev_yaw) * alive_f
+            prev_yaw = cur_yaw
             tip_h = torch.clamp(robot.data.site_pos_w[:, tip_site_ids, 2] - FINGER_TIP_RADIUS_M, min=0.0)
-            peak_h = torch.maximum(peak_h, tip_h)
+            peak_h = torch.where(alive.unsqueeze(-1), torch.maximum(peak_h, tip_h), peak_h)
+            up_z = -robot.data.projected_gravity_b[:, 2]
+            min_up_z = torch.where(alive, torch.minimum(min_up_z, up_z), min_up_z)
             if palm_sensor.data.found is not None:
-                ever_palm |= (palm_sensor.data.found > 0).any(dim=-1)
-            q_obs_acc[:, i0, :] += robot.data.joint_pos
-            q_obs_cnt[i0] += 1.0
+                ever_palm |= (palm_sensor.data.found > 0).any(dim=-1) & alive
+            if is_linear_dir and feet_sensor.data.force is not None and feet_sensor.data.found is not None:
+                f_w = (
+                    -torch.nan_to_num(feet_sensor.data.force, nan=0.0, posinf=0.0, neginf=0.0)
+                    * (feet_sensor.data.found > 0).float().unsqueeze(-1)
+                )
+                cmd_dir_w = quat_apply(robot.data.root_link_quat_w, cmd_vec_b)[:, :2]
+                cmd_dir_w = cmd_dir_w / torch.clamp(torch.norm(cmd_dir_w, dim=-1, keepdim=True), min=1e-6)
+                fprop_acc += (
+                    torch.clamp((f_w[:, :, :2] * cmd_dir_w.unsqueeze(1)).sum(dim=-1), min=0.0)
+                    * alive_f.unsqueeze(-1)
+                )
+            # Align recorded q_obs with post-step phase phi(t+1) matching RL reward evaluation,
+            # using linear splatting to eliminate floor-binning phase bias.
+            phi_post = ((t + 1) * step_dt * gait_freq) % 1.0
+            fidx_p = phi_post * num_phases
+            p0 = int(math.floor(fidx_p)) % num_phases
+            p1 = (p0 + 1) % num_phases
+            ap = float(fidx_p - math.floor(fidx_p))
+            w0 = (1.0 - ap) * alive_f
+            w1 = ap * alive_f
+            q_obs_acc[:, p0, :] += robot.data.joint_pos * w0.unsqueeze(-1)
+            q_obs_acc[:, p1, :] += robot.data.joint_pos * w1.unsqueeze(-1)
+            q_obs_cnt[:, p0] += w0
+            q_obs_cnt[:, p1] += w1
 
     # Build phase-aligned observed joint trajectory (eliminates BAM OpMode 5 phase lag in RL imitation).
     q_obs = torch.zeros_like(q_obs_acc)
-    populated = q_obs_cnt > 0
-    q_obs[:, populated, :] = q_obs_acc[:, populated, :] / q_obs_cnt[populated].view(1, -1, 1)
+    populated = q_obs_cnt > 1e-6
+    q_obs = torch.where(
+        populated.unsqueeze(-1),
+        q_obs_acc / torch.clamp(q_obs_cnt, min=1e-6).unsqueeze(-1),
+        q_obs,
+    )
     if not bool(populated.all()):
-        pop_idx = torch.nonzero(populated, as_tuple=False).squeeze(-1).cpu().numpy()
-        for p in range(num_phases):
-            if not bool(populated[p]):
-                # Circular linear interpolation between nearest populated phase bins.
-                dist_prev = (p - pop_idx) % num_phases
-                dist_next = (pop_idx - p) % num_phases
-                prev_b = int(pop_idx[int(np.argmin(dist_prev))])
-                next_b = int(pop_idx[int(np.argmin(dist_next))])
-                span = float((next_b - prev_b) % num_phases)
-                w = float((p - prev_b) % num_phases) / max(span, 1.0)
-                q_obs[:, p, :] = (1.0 - w) * q_obs[:, prev_b, :] + w * q_obs[:, next_b, :]
+        for e in range(num_envs):
+            pop_e = populated[e]
+            if bool(pop_e.all()) or not bool(pop_e.any()):
+                continue
+            pop_idx = torch.nonzero(pop_e, as_tuple=False).squeeze(-1).cpu().numpy()
+            for p in range(num_phases):
+                if not bool(pop_e[p]):
+                    dist_prev = (p - pop_idx) % num_phases
+                    dist_next = (pop_idx - p) % num_phases
+                    prev_b = int(pop_idx[int(np.argmin(dist_prev))])
+                    next_b = int(pop_idx[int(np.argmin(dist_next))])
+                    span = float((next_b - prev_b) % num_phases)
+                    w = float((p - prev_b) % num_phases) / max(span, 1.0)
+                    q_obs[e, p, :] = (1.0 - w) * q_obs[e, prev_b, :] + w * q_obs[e, next_b, :]
 
-    yaw_end = _yaw_from_quat_batch(robot.data.root_link_quat_w)
-    delta_yaw = _wrap_pi(yaw_end - yaw_start)
-
-    vx_mean = vx_acc / float(eval_steps)
-    vy_mean = vy_acc / float(eval_steps)
-    wz_mean = wz_acc / float(eval_steps)
+    delta_yaw = cum_yaw
+    denom_eval = torch.clamp(alive_eval_steps, min=1.0)
+    vx_mean = vx_acc / denom_eval
+    vy_mean = vy_acc / denom_eval
+    wz_mean = wz_acc / denom_eval
+    fprop_mean = fprop_acc / denom_eval.unsqueeze(-1)
     min_peak_ratio = torch.clamp(peak_h.min(dim=-1).values / 0.020, 0.0, 1.0)
+    overswing_pen = torch.clamp(peak_h - 0.024, min=0.0).sum(dim=-1) / 0.010
+    tilt_pen = torch.clamp(0.88 - min_up_z, min=0.0)
+    fprop_share = torch.clamp(fprop_mean / 0.12, 0.0, 1.0).mean(dim=-1)
     bad = (ever_fell | ever_palm).float()
 
     if direction == "forward":
         v_par, v_perp = vy_mean, vx_mean
-        score = 35.0 * v_par - 80.0 * v_perp.abs() - 25.0 * wz_mean.abs() - 12.0 * delta_yaw.abs()
+        score = 160.0 * v_par - 60.0 * v_perp.abs() - 15.0 * wz_mean.abs() - 6.0 * delta_yaw.abs() + 4.0 * fprop_share
     elif direction == "backward":
         v_par, v_perp = -vy_mean, vx_mean
-        score = 35.0 * v_par - 80.0 * v_perp.abs() - 25.0 * wz_mean.abs() - 12.0 * delta_yaw.abs()
+        score = 160.0 * v_par - 60.0 * v_perp.abs() - 15.0 * wz_mean.abs() - 6.0 * delta_yaw.abs() + 4.0 * fprop_share
     elif direction == "crab_pos":
         v_par, v_perp = vx_mean, vy_mean
-        score = 35.0 * v_par - 80.0 * v_perp.abs() - 25.0 * wz_mean.abs() - 12.0 * delta_yaw.abs()
+        score = 160.0 * v_par - 60.0 * v_perp.abs() - 15.0 * wz_mean.abs() - 6.0 * delta_yaw.abs() + 4.0 * fprop_share
     elif direction == "crab_neg":
         v_par, v_perp = -vx_mean, vy_mean
-        score = 35.0 * v_par - 80.0 * v_perp.abs() - 25.0 * wz_mean.abs() - 12.0 * delta_yaw.abs()
+        score = 160.0 * v_par - 60.0 * v_perp.abs() - 15.0 * wz_mean.abs() - 6.0 * delta_yaw.abs() + 4.0 * fprop_share
     elif direction == "turn_pos":
         v_par = torch.zeros_like(vx_mean)
         v_perp = torch.hypot(vx_mean, vy_mean)
-        score = 15.0 * wz_mean - 40.0 * v_perp
+        score = 15.0 * torch.clamp(wz_mean, max=0.55) - 40.0 * v_perp
     else:  # turn_neg
         v_par = torch.zeros_like(vx_mean)
         v_perp = torch.hypot(vx_mean, vy_mean)
-        score = 15.0 * (-wz_mean) - 40.0 * v_perp
+        score = 15.0 * torch.clamp(-wz_mean, max=0.55) - 40.0 * v_perp
 
-    score = score + 10.0 * min_peak_ratio - 100.0 * bad
+    score = score + 8.0 * min_peak_ratio - 4.0 * overswing_pen - 40.0 * tilt_pen - 100.0 * bad
     metrics = {
         "v_par": v_par,
         "v_perp": v_perp,
         "wz_mean": wz_mean,
         "yaw_deg": torch.rad2deg(delta_yaw),
         "peak_h_mm": peak_h * 1000.0,
+        "f_prop_pos": fprop_mean,
         "fall": ever_fell,
         "palm": ever_palm,
         "score": score,
@@ -334,6 +391,7 @@ def _optimize_direction(
                 "wz_mean": float(metrics_t["wz_mean"][b].item()),
                 "yaw_deg": float(metrics_t["yaw_deg"][b].item()),
                 "peak_h_mm": metrics_t["peak_h_mm"][b].cpu().numpy(),
+                "f_prop_pos": metrics_t["f_prop_pos"][b].cpu().numpy(),
                 "fall": bool(metrics_t["fall"][b].item()),
                 "palm": bool(metrics_t["palm"][b].item()),
                 "score": best_score,
@@ -346,6 +404,7 @@ def _optimize_direction(
     elapsed = time.perf_counter() - t0
     b_ph = [round(float(x), 1) for x in base_metrics["peak_h_mm"]]
     o_ph = [round(float(x), 1) for x in best_metrics["peak_h_mm"]]
+    o_fp = [round(float(x), 2) for x in best_metrics["f_prop_pos"]]
     print(
         f"[{profile.name}:{direction:8s}] ({elapsed:4.1f}s) "
         f"IK(0): v_par={base_metrics['v_par']:+.3f} v_perp={base_metrics['v_perp']:+.3f} "
@@ -353,7 +412,7 @@ def _optimize_direction(
         f"h={b_ph} fall={int(base_metrics['fall'])} score={base_metrics['score']:+6.2f}\n"
         f"                  CEM  : v_par={best_metrics['v_par']:+.3f} v_perp={best_metrics['v_perp']:+.3f} "
         f"wz={best_metrics['wz_mean']:+.3f} yaw={best_metrics['yaw_deg']:+5.1f}deg "
-        f"h={o_ph} fall={int(best_metrics['fall'])} score={best_metrics['score']:+6.2f}",
+        f"h={o_ph} f_prop+={o_fp} fall={int(best_metrics['fall'])} score={best_metrics['score']:+6.2f}",
         flush=True,
     )
     assert best_q is not None and best_q_obs is not None and best_pos is not None and best_quat is not None
@@ -385,7 +444,7 @@ def generate_for_profile(
 ) -> Path:
     freq = profile.gait_freq if gait_freq is None else gait_freq
     stride = profile.stride * stride_scale
-    yaw_stride = profile.yaw_stride_rad * stride_scale
+    yaw_stride = profile.yaw_stride_rad * min(stride_scale, 1.15)
     lift_height = profile.lift_height
 
     directions = _directions_for_profile(profile)
@@ -441,31 +500,60 @@ def generate_for_profile(
     out_path = profile.references_npz
     if not dry_run:
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(
-            out_path,
-            profile_name=np.array(profile.name),
-            steering_mode=np.array(profile.steering_mode),
-            directions=np.array(directions),
-            q_trajs=np.stack([r["q_traj"] for r in results], axis=0).astype(np.float32),
-            q_obs_trajs=np.stack([r["q_obs_traj"] for r in results], axis=0).astype(np.float32),
-            init_pos=np.stack([r["init_pos"] for r in results], axis=0).astype(np.float64),
-            init_quat=np.stack([r["init_quat"] for r in results], axis=0).astype(np.float64),
-            thetas=np.stack([r["theta"] for r in results], axis=0).astype(np.float64),
-            v_par=np.array([r["v_par"] for r in results], dtype=np.float32),
-            v_perp=np.array([r["v_perp"] for r in results], dtype=np.float32),
-            wz_mean=np.array([r["wz_mean"] for r in results], dtype=np.float32),
-            yaw_deg=np.array([r["yaw_deg"] for r in results], dtype=np.float32),
-            peak_h_mm=np.stack([r["peak_h_mm"] for r in results], axis=0).astype(np.float32),
-            fall=np.array([r["fall"] for r in results], dtype=bool),
-            palm=np.array([r["palm"] for r in results], dtype=bool),
-            score=np.array([r["score"] for r in results], dtype=np.float32),
-            gait_freq=np.array(freq, dtype=np.float32),
-            wave_duty=np.array(profile.wave_duty, dtype=np.float32),
-            stride_base=np.array(stride, dtype=np.float32),
-            seed=np.array(seed, dtype=np.int64),
-            bam_profile_sha256=np.array(_bam_profile_sha256()),
-        )
-        print(f"Saved CEM locomotion reference artifact: {out_path}", flush=True)
+        if directions_filter and out_path.is_file():
+            existing = dict(np.load(out_path, allow_pickle=False))
+            existing_freq = float(existing["gait_freq"])
+            existing_phases = int(existing["q_trajs"].shape[1])
+            if not math.isclose(existing_freq, freq, abs_tol=1e-2) or existing_phases != num_phases:
+                raise ValueError(
+                    f"Partial merge mismatch: existing (freq={existing_freq}, phases={existing_phases}) "
+                    f"!= new (freq={freq}, phases={num_phases})."
+                )
+            all_dirs = [str(d) for d in existing["directions"].tolist()]
+            for d, r in zip(directions, results, strict=True):
+                idx = all_dirs.index(d)
+                existing["q_trajs"][idx] = np.asarray(r["q_traj"], dtype=np.float32)
+                existing["q_obs_trajs"][idx] = np.asarray(r["q_obs_traj"], dtype=np.float32)
+                existing["init_pos"][idx] = np.asarray(r["init_pos"], dtype=np.float64)
+                existing["init_quat"][idx] = np.asarray(r["init_quat"], dtype=np.float64)
+                existing["thetas"][idx] = np.asarray(r["theta"], dtype=np.float64)
+                existing["v_par"][idx] = float(r["v_par"])
+                existing["v_perp"][idx] = float(r["v_perp"])
+                existing["wz_mean"][idx] = float(r["wz_mean"])
+                existing["yaw_deg"][idx] = float(r["yaw_deg"])
+                existing["peak_h_mm"][idx] = np.asarray(r["peak_h_mm"], dtype=np.float32)
+                existing["fall"][idx] = bool(r["fall"])
+                existing["palm"][idx] = bool(r["palm"])
+                existing["score"][idx] = float(r["score"])
+            existing["bam_profile_sha256"] = np.array(_bam_profile_sha256())
+            np.savez_compressed(out_path, **existing)
+            print(f"Updated directions {list(directions)} in CEM artifact: {out_path}", flush=True)
+        else:
+            np.savez_compressed(
+                out_path,
+                profile_name=np.array(profile.name),
+                steering_mode=np.array(profile.steering_mode),
+                directions=np.array(directions),
+                q_trajs=np.stack([r["q_traj"] for r in results], axis=0).astype(np.float32),
+                q_obs_trajs=np.stack([r["q_obs_traj"] for r in results], axis=0).astype(np.float32),
+                init_pos=np.stack([r["init_pos"] for r in results], axis=0).astype(np.float64),
+                init_quat=np.stack([r["init_quat"] for r in results], axis=0).astype(np.float64),
+                thetas=np.stack([r["theta"] for r in results], axis=0).astype(np.float64),
+                v_par=np.array([r["v_par"] for r in results], dtype=np.float32),
+                v_perp=np.array([r["v_perp"] for r in results], dtype=np.float32),
+                wz_mean=np.array([r["wz_mean"] for r in results], dtype=np.float32),
+                yaw_deg=np.array([r["yaw_deg"] for r in results], dtype=np.float32),
+                peak_h_mm=np.stack([r["peak_h_mm"] for r in results], axis=0).astype(np.float32),
+                fall=np.array([r["fall"] for r in results], dtype=bool),
+                palm=np.array([r["palm"] for r in results], dtype=bool),
+                score=np.array([r["score"] for r in results], dtype=np.float32),
+                gait_freq=np.array(freq, dtype=np.float32),
+                wave_duty=np.array(profile.wave_duty, dtype=np.float32),
+                stride_base=np.array(stride, dtype=np.float32),
+                seed=np.array(seed, dtype=np.int64),
+                bam_profile_sha256=np.array(_bam_profile_sha256()),
+            )
+            print(f"Saved CEM locomotion reference artifact: {out_path}", flush=True)
     return out_path
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 
 import torch
+from mjlab.utils.lab_api.math import quat_apply
 
 from _eval_common import load_eval_session, validate_eval_args
 from thingdroid_rl.robot import FINGER_TIP_RADIUS_M, FINGER_TIP_SITES
@@ -79,12 +80,17 @@ def main() -> None:
         print(
             f"{'Command':<20} | {'vx':>7} {'vy':>7} {'wz':>7} | "
             f"{'disp(m)':>7} {'yaw(rad)':>8} | {'z_min':>6} {'knk_z':>6} {'palm':>5} {'fall':>5} | "
-            f"{'contact_duty [T,I,M,R,P]':<28} | {'peak_h_mm [T,I,M,R,P]'}"
+            f"{'contact_duty [T,I,M,R,P]':<28} | {'peak_h_mm [T,I,M,R,P]':<28} | {'f_prop+ [T,I,M,R,P]'}"
         )
-        print("-" * 155)
+        print("-" * 190)
 
         for name, (cx, cy, cz) in COMMAND_SETS[args.target]:
             vec_env.reset()
+            # Clear play-mode command flags so ~10% of envs are not silently forced to stand.
+            for flag_name in ("is_standing_env", "is_heading_env", "is_world_env", "is_forward_env"):
+                flag = getattr(cmd_term, flag_name, None)
+                if flag is not None:
+                    flag[:] = False
             cmd_term.vel_command_b[:, 0] = cx
             cmd_term.vel_command_b[:, 1] = cy
             cmd_term.vel_command_b[:, 2] = cz
@@ -107,8 +113,13 @@ def main() -> None:
             palm_hits = torch.zeros(env.num_envs, dtype=torch.bool, device=device)
             falls = torch.zeros(env.num_envs, dtype=torch.bool, device=device)
             contact_sum = torch.zeros((env.num_envs, 5), device=device)
+            fprop_sum = torch.zeros((env.num_envs, 5), device=device)
             alive_steps = torch.zeros(env.num_envs, device=device)
             peak_h = torch.zeros((env.num_envs, 5), device=device)
+            has_lin_cmd = (cx * cx + cy * cy) > (0.02 * 0.02)
+            cmd_vec_b = torch.zeros((env.num_envs, 3), device=device)
+            cmd_vec_b[:, 0] = cx
+            cmd_vec_b[:, 1] = cy
 
             for t in range(args.steps):
                 cmd_term.vel_command_b[:, 0] = cx
@@ -123,8 +134,8 @@ def main() -> None:
                 alive_f = alive.float()
 
                 if alive.any():
-                    vel_b = robot.data.root_com_lin_vel_b
-                    ang_b = robot.data.root_com_ang_vel_b
+                    vel_b = robot.data.root_link_lin_vel_b
+                    ang_b = robot.data.root_link_ang_vel_b
                     if t >= warmup_steps:
                         vx_sum += vel_b[:, 0] * alive_f
                         vy_sum += vel_b[:, 1] * alive_f
@@ -134,6 +145,19 @@ def main() -> None:
                             robot.data.site_pos_w[:, tip_site_ids, 2] - FINGER_TIP_RADIUS_M, min=0.0
                         )
                         peak_h = torch.where(alive.unsqueeze(-1), torch.maximum(peak_h, tip_clear), peak_h)
+                        if has_lin_cmd and feet_sensor.data.force is not None and feet_sensor.data.found is not None:
+                            f_w = (
+                                -torch.nan_to_num(feet_sensor.data.force, nan=0.0, posinf=0.0, neginf=0.0)
+                                * (feet_sensor.data.found > 0).float().unsqueeze(-1)
+                            )
+                            cmd_dir_w = quat_apply(robot.data.root_link_quat_w, cmd_vec_b)[:, :2]
+                            cmd_dir_w = cmd_dir_w / torch.clamp(
+                                torch.norm(cmd_dir_w, dim=-1, keepdim=True), min=1e-6
+                            )
+                            fprop_pos = torch.clamp(
+                                (f_w[:, :, :2] * cmd_dir_w.unsqueeze(1)).sum(dim=-1), min=0.0
+                            )
+                            fprop_sum += fprop_pos * alive_f.unsqueeze(-1)
 
                     z_min = torch.where(alive, torch.minimum(z_min, robot.data.root_link_pos_w[:, 2]), z_min)
                     knk_z = robot.data.body_link_pos_w[:, knuckle_ids, 2].min(dim=-1).values
@@ -163,13 +187,15 @@ def main() -> None:
             duty_str = "[" + ", ".join(f"{d:.2f}" for d in duty) + "]"
             peak_mm = (peak_h.mean(dim=0) * 1000.0).tolist()
             peak_str = "[" + ", ".join(f"{p:4.1f}" for p in peak_mm) + "]"
+            fprop_mean = (fprop_sum / denom_v.unsqueeze(-1)).mean(dim=0).tolist()
+            fprop_str = "[" + ", ".join(f"{f:4.2f}" for f in fprop_mean) + "]"
             z_min_disp = torch.where(z_min < 900.0, z_min, torch.zeros_like(z_min)).mean().item()
             knk_disp = torch.where(knk_z_min < 900.0, knk_z_min, torch.zeros_like(knk_z_min)).mean().item()
             print(
                 f"{name:<20} | {vx_m:+7.3f} {vy_m:+7.3f} {wz_m:+7.3f} | "
                 f"{disp:7.3f} {yaw_total:+8.3f} | {z_min_disp:6.3f} {knk_disp:6.3f} "
                 f"{palm_hits.float().mean().item():5.2f} {falls.float().mean().item():5.2f} | "
-                f"{duty_str:<28} | {peak_str}"
+                f"{duty_str:<28} | {peak_str:<28} | {fprop_str}"
             )
     finally:
         env.close()

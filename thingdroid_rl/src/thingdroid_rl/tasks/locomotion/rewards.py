@@ -8,6 +8,7 @@ import torch
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactSensor
+from mjlab.utils.lab_api.math import quat_apply
 
 from thingdroid_rl.robot import ALL_JOINTS_PATTERN, NON_TIP_BODY_PATTERN
 from thingdroid_rl.tasks.locomotion.gait_clock import gait_phase, is_moving_cmd
@@ -27,7 +28,8 @@ _DEFAULT_JOINTS_CFG = SceneEntityCfg("robot", joint_names=(ALL_JOINTS_PATTERN,))
 _DEFAULT_NON_TIP_CFG = SceneEntityCfg("robot", body_names=(NON_TIP_BODY_PATTERN,))
 
 _REF_TORCH_CACHE: dict[
-    tuple[str, str, bool, float, float, float], dict[GaitDirection, torch.Tensor]
+    tuple[str, str, bool, float, float, float],
+    tuple[dict[GaitDirection, torch.Tensor], dict[GaitDirection, float]],
 ] = {}
 
 
@@ -45,20 +47,25 @@ def _get_ref_torch_tables(
     lift_height: float,
     *,
     use_cem: bool = True,
-) -> dict[GaitDirection, torch.Tensor]:
+) -> tuple[dict[GaitDirection, torch.Tensor], dict[GaitDirection, float]]:
     has_cem = use_cem and profile.references_npz.is_file()
     key = (profile.name, str(device), has_cem, stride, yaw_stride_rad, lift_height)
-    tables = _REF_TORCH_CACHE.get(key)
-    if tables is None:
+    cached = _REF_TORCH_CACHE.get(key)
+    if cached is None:
         directions: tuple[GaitDirection, ...] = (
             ("forward", "turn_pos", "turn_neg")
             if profile.steering_mode == "diff_drive"
             else GAIT_DIRECTIONS
         )
-        tables = {}
+        tables: dict[GaitDirection, torch.Tensor] = {}
+        scales: dict[GaitDirection, float] = {}
         for direction in directions:
             if has_cem:
-                q_np, _, _, _ = load_cem_reference_gait(profile, direction, source="obs")
+                q_np, _, _, meta = load_cem_reference_gait(profile, direction, source="obs")
+                if direction in ("turn_pos", "turn_neg"):
+                    scales[direction] = max(0.15, abs(float(meta["wz_mean"])))
+                else:
+                    scales[direction] = max(0.015, abs(float(meta["v_par"])))
             else:
                 q_np, _, _, _ = get_reference_gait(
                     profile,
@@ -67,9 +74,11 @@ def _get_ref_torch_tables(
                     yaw_stride_rad=yaw_stride_rad,
                     lift_height=lift_height,
                 )
+                scales[direction] = 0.40 if direction in ("turn_pos", "turn_neg") else 0.06
             tables[direction] = torch.as_tensor(q_np, device=device, dtype=torch.float32)
-        _REF_TORCH_CACHE[key] = tables
-    return tables
+        cached = (tables, scales)
+        _REF_TORCH_CACHE[key] = cached
+    return cached
 
 
 def ref_gait_tracking(
@@ -96,7 +105,7 @@ def ref_gait_tracking(
     lh = profile.lift_height if lift_height is None else lift_height
 
     asset = env.scene[asset_cfg.name]
-    tables = _get_ref_torch_tables(profile, env.device, s, ys, lh)
+    tables, ref_scales = _get_ref_torch_tables(profile, env.device, s, ys, lh)
     num_phases = tables["forward"].shape[0]
     phi = gait_phase(env, frequency=frequency)
     fidx = phi * num_phases
@@ -144,14 +153,26 @@ def ref_gait_tracking(
         dq_tneg = _interp_table(tables["turn_neg"], i0, i1, alpha)[:, jids] - q_home
 
         vx, vy, wz = cmd[:, 0], cmd[:, 1], cmd[:, 2]
-        wx = torch.where(
-            vx.abs() > lin_cmd_thresh, torch.clamp(vx / ref_vx_scale, -1.0, 1.0), torch.zeros_like(vx)
+        lin_active = torch.norm(cmd[:, :2], dim=1) > lin_cmd_thresh
+        sx = torch.where(
+            vx >= 0.0,
+            torch.full_like(vx, ref_scales.get("crab_pos", ref_vx_scale)),
+            torch.full_like(vx, ref_scales.get("crab_neg", ref_vx_scale)),
         )
-        wy = torch.where(
-            vy.abs() > lin_cmd_thresh, torch.clamp(vy / ref_vy_scale, -1.0, 1.0), torch.zeros_like(vy)
+        sy = torch.where(
+            vy >= 0.0,
+            torch.full_like(vy, ref_scales.get("forward", ref_vy_scale)),
+            torch.full_like(vy, ref_scales.get("backward", ref_vy_scale)),
         )
+        sw = torch.where(
+            wz >= 0.0,
+            torch.full_like(wz, ref_scales.get("turn_pos", ref_wz_scale)),
+            torch.full_like(wz, ref_scales.get("turn_neg", ref_wz_scale)),
+        )
+        wx = torch.where(lin_active, torch.clamp(vx / sx, -1.0, 1.0), torch.zeros_like(vx))
+        wy = torch.where(lin_active, torch.clamp(vy / sy, -1.0, 1.0), torch.zeros_like(vy))
         w_yaw = torch.where(
-            wz.abs() > ang_cmd_thresh, torch.clamp(wz / ref_wz_scale, -1.0, 1.0), torch.zeros_like(wz)
+            wz.abs() > ang_cmd_thresh, torch.clamp(wz / sw, -1.0, 1.0), torch.zeros_like(wz)
         )
 
         dq_x = torch.where((wx >= 0.0).unsqueeze(-1), dq_cpos, dq_cneg)
@@ -250,12 +271,15 @@ class ema_ortho_vel_penalty:
     def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv) -> None:
         del cfg
         self._ema = torch.zeros(env.num_envs, device=env.device, dtype=torch.float32)
+        self._prev_cmd = torch.zeros((env.num_envs, 3), device=env.device, dtype=torch.float32)
 
     def reset(self, env_ids: torch.Tensor | None = None) -> None:
         if env_ids is None:
             self._ema.zero_()
+            self._prev_cmd.zero_()
         else:
             self._ema[env_ids] = 0.0
+            self._prev_cmd[env_ids] = 0.0
 
     def __call__(
         self,
@@ -268,6 +292,9 @@ class ema_ortho_vel_penalty:
         asset = env.scene[asset_cfg.name]
         cmd = env.command_manager.get_command(command_name)
         assert cmd is not None
+        cmd_changed = torch.any(torch.abs(cmd - self._prev_cmd) > 1e-4, dim=1)
+        self._ema = torch.where(cmd_changed, torch.zeros_like(self._ema), self._ema)
+        self._prev_cmd.copy_(cmd)
         cmd_xy = cmd[:, :2]
         cmd_speed = torch.norm(cmd_xy, dim=1)
         active = cmd_speed > cmd_thresh
@@ -282,6 +309,68 @@ class ema_ortho_vel_penalty:
             torch.zeros_like(self._ema),
         )
         return torch.abs(self._ema) * active.float()
+
+
+class ema_foot_propulsion_penalty:
+    """Penalize per-finger 1-cycle EMA positive tangential propulsion dropping below `f_prop_min`."""
+
+    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv) -> None:
+        self._f_prop_min = float(cfg.params.get("f_prop_min", 0.12))
+        self._ema = torch.full(
+            (env.num_envs, 5), self._f_prop_min, device=env.device, dtype=torch.float32
+        )
+        self._prev_cmd = torch.zeros((env.num_envs, 3), device=env.device, dtype=torch.float32)
+
+    def reset(self, env_ids: torch.Tensor | None = None) -> None:
+        if env_ids is None:
+            self._ema.fill_(self._f_prop_min)
+            self._prev_cmd.zero_()
+        else:
+            self._ema[env_ids] = self._f_prop_min
+            self._prev_cmd[env_ids] = 0.0
+
+    def __call__(
+        self,
+        env: ManagerBasedRlEnv,
+        sensor_name: str = "feet_ground_contact",
+        command_name: str = "twist",
+        tau_s: float = 0.8,
+        f_prop_min: float = 0.12,
+        cmd_thresh: float = 0.02,
+        asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
+    ) -> torch.Tensor:
+        asset = env.scene[asset_cfg.name]
+        sensor: ContactSensor = env.scene[sensor_name]
+        assert sensor.data.force is not None and sensor.data.found is not None
+        cmd = env.command_manager.get_command(command_name)
+        assert cmd is not None
+        cmd_changed = torch.any(torch.abs(cmd - self._prev_cmd) > 1e-4, dim=1)
+        self._ema = torch.where(
+            cmd_changed.unsqueeze(-1), torch.full_like(self._ema, f_prop_min), self._ema
+        )
+        self._prev_cmd.copy_(cmd)
+        cmd_xy = cmd[:, :2]
+        active = torch.norm(cmd_xy, dim=1) > cmd_thresh
+
+        # sensor.data.force is foot-on-terrain in world frame -> ground-on-foot is -force.
+        f_w = (
+            -torch.nan_to_num(sensor.data.force, nan=0.0, posinf=0.0, neginf=0.0)
+            * (sensor.data.found > 0).float().unsqueeze(-1)
+        )
+        cmd_vec_b = torch.zeros((env.num_envs, 3), device=env.device, dtype=torch.float32)
+        cmd_vec_b[:, :2] = cmd_xy
+        cmd_dir_w = quat_apply(asset.data.root_link_quat_w, cmd_vec_b)[:, :2]
+        cmd_dir_w = cmd_dir_w / torch.clamp(torch.norm(cmd_dir_w, dim=-1, keepdim=True), min=1e-6)
+        f_prop_pos = torch.clamp((f_w[:, :, :2] * cmd_dir_w.unsqueeze(1)).sum(dim=-1), min=0.0)
+
+        alpha = min(1.0, float(env.step_dt) / max(tau_s, 1e-3))
+        self._ema = torch.where(
+            active.unsqueeze(-1),
+            (1.0 - alpha) * self._ema + alpha * f_prop_pos,
+            torch.full_like(self._ema, f_prop_min),
+        )
+        deficit = torch.clamp(f_prop_min - self._ema, min=0.0) / max(f_prop_min, 1e-3)
+        return torch.mean(deficit, dim=1) * active.float()
 
 
 class action_acc_l2:

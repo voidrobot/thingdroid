@@ -76,3 +76,27 @@ def test_bam_cfg_api_and_explicit_overrides() -> None:
     assert abs(act._bam_model.actuator.kp - 350.0) < 1e-6
     assert abs(float(act._bam_model.current_limit.value) - 0.65) < 1e-6
     assert abs(act._bam_model.actuator.error_gain - 0.0042) < 1e-6
+
+
+def test_compiled_entity_clears_xml_rad_ctrlrange_and_joint_actfrc_clipping() -> None:
+    """Regression guard for Critical #1 & #2: XML rad ctrlrange and ±0.92 joint force clipping."""
+    import mujoco
+    import numpy as np
+    from mjlab.entity import Entity
+
+    from thingdroid_rl.robot import make_thingdroid_robot_cfg, make_xc330_actuator_cfg
+
+    play_act = make_xc330_actuator_cfg(play=True)
+    assert play_act.delay_min_lag == 2 and play_act.delay_max_lag == 2
+
+    entity = Entity(make_thingdroid_robot_cfg(play=True))
+    m = entity.spec.compile()
+    assert m.nu == 20
+    assert not np.any(m.actuator_ctrllimited), "XML ctrllimited must be cleared after BAM edit_spec"
+    assert not np.any(m.jnt_actfrclimited[1:]), "XML jnt_actfrclimited must be cleared for pre-friction BAM torque"
+
+    d = mujoco.MjData(m)
+    for torque in (-1.2, +1.2):
+        d.ctrl[:] = torque
+        mujoco.mj_forward(m, d)
+        np.testing.assert_allclose(d.qfrc_actuator[6:], torque, atol=1e-5)

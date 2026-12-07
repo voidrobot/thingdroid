@@ -35,7 +35,6 @@ VIN = 11.1
 # Matches `XC330_DEFAULT_ERROR_GAIN` in `thingdroid_rl/actuator/xc330_bam.py`
 # (`XL330_ENCODER_COUNTS_PER_REV / (2*pi) / (XL330_KP_DIVISOR=256 * XL330_PWM_LIMIT=885)`).
 ERROR_GAIN = (4096.0 / (2.0 * math.pi)) / (256.0 * 885.0)
-TORQUE_LIMIT_NM = 1.22
 SIM_DT = 0.005
 DECIMATION = 4
 
@@ -46,9 +45,16 @@ class BamParams:
     r_ohm: float
     armature: float
     friction_base: float
+    friction_stribeck: float
+    dtheta_stribeck: float
     friction_viscous: float
     load_friction_motor: float
+    load_friction_motor_quad: float
     delay_substeps: int
+
+    @property
+    def force_limit_nm(self) -> float:
+        return VIN * self.kt / self.r_ohm
 
     @classmethod
     def from_json(cls, path: Path) -> BamParams:
@@ -59,8 +65,11 @@ class BamParams:
             r_ohm=float(raw["R"]),
             armature=float(raw["armature"]),
             friction_base=float(raw["friction_base"]),
+            friction_stribeck=float(raw.get("friction_stribeck", 0.0)),
+            dtheta_stribeck=max(1e-3, float(raw.get("dtheta_stribeck", 0.25))),
             friction_viscous=float(raw["friction_viscous"]),
             load_friction_motor=float(raw["load_friction_motor"]),
+            load_friction_motor_quad=float(raw.get("load_friction_motor_quad", 0.0)),
             delay_substeps=max(1, round(delay_s / SIM_DT)),
         )
 
@@ -88,17 +97,20 @@ class MuJoCoSimNode:
         self.model.actuator_gainprm[:, 0] = 1.0
         self.model.actuator_biastype[:] = mujoco.mjtBias.mjBIAS_NONE
         self.model.actuator_biasprm[:] = 0.0
+        force_limit = bam.force_limit_nm
         self.model.actuator_ctrllimited[:] = 0
-        self.model.actuator_ctrlrange[:, 0] = -TORQUE_LIMIT_NM
-        self.model.actuator_ctrlrange[:, 1] = TORQUE_LIMIT_NM
-        self.model.actuator_forcerange[:, 0] = -TORQUE_LIMIT_NM
-        self.model.actuator_forcerange[:, 1] = TORQUE_LIMIT_NM
+        self.model.actuator_ctrlrange[:, 0] = -force_limit
+        self.model.actuator_ctrlrange[:, 1] = force_limit
+        self.model.actuator_forcerange[:, 0] = -force_limit
+        self.model.actuator_forcerange[:, 1] = force_limit
         self.model.jnt_actfrclimited[1:] = 0
 
-        # Apply Stage 1 BAM gearbox inertia/friction and full tangential contact friction.
+        # Apply BAM gearbox inertia/friction, stiff frictionloss solver params, and contact friction.
         self.model.dof_armature[6:] = bam.armature
         self.model.dof_frictionloss[6:] = bam.friction_base
         self.model.dof_damping[6:] = bam.friction_viscous
+        self.model.dof_solref[6:] = [-5e4, -2e2]
+        self.model.dof_solimp[6:] = [0.99, 0.9999, 0.001, 0.5, 2.0]
         for g_id in range(self.model.ngeom):
             name = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_GEOM, g_id) or ""
             if name.endswith("_tip_collision"):
@@ -157,15 +169,20 @@ class MuJoCoSimNode:
         i_drop = self.bam.r_ohm * max_current_a
         duty = np.clip(duty, (back_emf - i_drop) / VIN, (back_emf + i_drop) / VIN)
         duty = np.clip(duty, -1.0, 1.0)
+        force_limit = self.bam.force_limit_nm
         raw_torque = np.clip(
             self.bam.kt * (VIN * duty - back_emf) / self.bam.r_ohm,
-            -TORQUE_LIMIT_NM,
-            TORQUE_LIMIT_NM,
+            -force_limit,
+            force_limit,
         )
-        # Match BAM `stiff_frictionloss=True`: apply load-dependent Coulomb friction
-        # implicitly via MuJoCo's constraint solver (no explicit-Euler Nyquist chatter).
+        # Match BAM `stiff_frictionloss=True` with Stribeck + quadratic motor load friction.
+        stribeck = np.exp(-np.square(dq / self.bam.dtheta_stribeck))
+        abs_tau = np.abs(raw_torque)
         self.model.dof_frictionloss[6:] = (
-            self.bam.friction_base + self.bam.load_friction_motor * np.abs(raw_torque)
+            self.bam.friction_base
+            + self.bam.friction_stribeck * stribeck
+            + self.bam.load_friction_motor * abs_tau
+            + self.bam.load_friction_motor_quad * (abs_tau * abs_tau)
         )
         return raw_torque
 
@@ -186,6 +203,8 @@ class MuJoCoSimNode:
                     self.data.ctrl[:] = 0.0
                 mujoco.mj_step(self.model, self.data)
 
+            # Refresh kinematics & IMU sensors to the post-integration state (fixes 5 ms staleness).
+            mujoco.mj_forward(self.model, self.data)
             positions = self.data.qpos[7:27].copy()
             # Return 1-step lagged velocities (dq[t-1]) to match training contract.
             lagged_velocities = self._prev_velocities.copy()
@@ -197,7 +216,7 @@ class MuJoCoSimNode:
                 adr = int(self.model.sensor_adr[self.gyro_sensor_id])
                 gyro = self.data.sensordata[adr : adr + 3].copy()
             else:
-                gyro = rot.T @ self.data.qvel[3:6]
+                gyro = self.data.qvel[3:6].copy()
 
         return {
             "positions": positions.tolist(),

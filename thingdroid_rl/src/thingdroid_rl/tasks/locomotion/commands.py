@@ -89,6 +89,14 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
             self.vel_command_b[ids, 0] = _sample_uniform(len(ids), vx_lo, vx_hi, dev)
             self.vel_command_b[ids, 1] = _sample_uniform(len(ids), vy_lo, vy_hi, dev)
             self.vel_command_b[ids, 2] = _sample_uniform(len(ids), wz_lo, wz_hi, dev)
+            # Snap sub-threshold omni samples to exact standing so moving/standing gates never conflict.
+            dead = (torch.norm(self.vel_command_b[ids, :2], dim=1) <= 0.02) & (
+                torch.abs(self.vel_command_b[ids, 2]) <= 0.15
+            )
+            if dead.any():
+                dead_ids = ids[dead]
+                self.vel_command_b[dead_ids] = 0.0
+                self.is_standing_env[dead_ids] = True
 
         stand_mask = mode_idx == (omni_idx + 1)
         if stand_mask.any():

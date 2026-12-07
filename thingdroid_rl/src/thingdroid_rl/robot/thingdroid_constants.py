@@ -124,8 +124,9 @@ def make_xc330_actuator_cfg(
         vin_range=None if play else (10.5, 11.8),
         vin_drop_gain_range=None if play else (0.0, 0.15),
         vin_min=9.5,
-        delay_min_lag=0 if play else 1,
-        delay_max_lag=0 if play else 3,
+        delay_min_lag=2 if play else 1,
+        delay_max_lag=2 if play else 3,
+        delay_update_period=4,
     )
 
 

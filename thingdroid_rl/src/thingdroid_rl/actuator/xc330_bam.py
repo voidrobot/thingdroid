@@ -118,6 +118,18 @@ class XC330BamActuator(BamActuator):
         if cfg.error_gain is not None:
             self._bam_model.actuator.error_gain = float(cfg.error_gain)
 
+    def edit_spec(self, spec: Any, joint_names: list[str]) -> None:
+        """Convert XML position actuators to BAM torque actuators without stale rad/0.92 clipping."""
+        super().edit_spec(spec, joint_names)
+        joint_set = set(joint_names)
+        for act in spec.actuators:
+            if act.target in joint_set:
+                act.ctrllimited = False
+                act.ctrlrange = act.forcerange
+        for jnt in spec.joints:
+            if jnt.name in joint_set:
+                jnt.actfrclimited = False
+
     def initialize(self, mj_model: Any, model: Any, data: Any, device: str) -> None:
         super().initialize(mj_model, model, data, device)
         self.friction_scale = torch.ones_like(self.kp_scale)
