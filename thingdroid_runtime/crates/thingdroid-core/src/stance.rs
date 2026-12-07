@@ -18,12 +18,12 @@ pub const Q_MAX: [f64; NUM_JOINTS] = [
     1.3963, 0.3840, FRAC_PI_2, 1.3963, 1.3963, 0.4363, FRAC_PI_2, 1.3963, 1.3963,
 ];
 
-/// `HOME_FRAME` (HermitCrab differential-drive stance).
+/// `HERMIT_CRAB_HOME_FRAME` (narrow 84 mm high-arch differential-drive stance).
 pub const HERMIT_CRAB_Q: [f64; NUM_JOINTS] = [
-    0.8154, -0.6963, 0.7109, 0.3741, -0.0110, 1.1606, 0.5263, 0.1900, -0.1005, 0.2968, 0.8442,
-    0.7149, -0.7827, 0.5155, 0.8638, 0.6400, -1.2890, 0.7239, 0.8525, 0.5575,
+    0.9993, -0.8428, 0.7071, 0.2876, -0.2088, 0.9679, 0.5882, 0.3135, -0.2738, 0.3532, 0.8248,
+    0.6908, -0.5584, 0.4798, 0.8143, 0.6385, -0.4752, 1.1099, 0.5918, 0.2738,
 ];
-pub const HERMIT_CRAB_GRAV: [f64; 3] = [0.139173, 0.402778, -0.904655];
+pub const HERMIT_CRAB_GRAV: [f64; 3] = [0.104528, 0.404508, -0.908541];
 
 /// `SPIDER_HOME_FRAME` (wide radial-abduction omnidirectional stance — default).
 pub const SPIDER_Q: [f64; NUM_JOINTS] = [

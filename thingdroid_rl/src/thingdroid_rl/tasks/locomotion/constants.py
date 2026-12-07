@@ -6,8 +6,6 @@ from pathlib import Path
 
 from mjlab.entity import EntityCfg
 
-from thingdroid_rl.robot import HOME_FRAME
-
 LOCOMOTION_REFERENCES_DIR = Path(__file__).resolve().parent / "references"
 
 # 5-finger sequential wave gait defaults: 4 fingers in stance, 1 in swing.
@@ -16,20 +14,55 @@ DEFAULT_WAVE_DUTY: float = 0.78
 DEFAULT_WAVE_OFFSETS: tuple[float, ...] = (0.0, 0.2, 0.4, 0.6, 0.8)
 
 # ---------------------------------------------------------------------------
-# 1. Hermit-Crab (fore-aft split 5-finger differential-drive stance)
+# 1. Hermit-Crab (narrow high-arch 84 mm 5-finger differential-drive stance)
 # ---------------------------------------------------------------------------
+# Static invariants: span=84.1x84.0 mm, 5/5 tips at z=11.00..11.07 mm,
+# 5-tip CoM margin 31.7 mm, worst 4-tip CoM margin +6.6 mm, min pairwise tip
+# spacing 42.5 mm, 0 self-collisions.
 HERMIT_CRAB_BASE_PITCH_DEG: float = -24.0
-HERMIT_CRAB_BASE_ROLL_DEG: float = 8.0
-HERMIT_CRAB_BASE_Z: float = 0.145
-HERMIT_CRAB_HOME_FRAME: EntityCfg.InitialStateCfg = HOME_FRAME
+HERMIT_CRAB_BASE_ROLL_DEG: float = 6.0
+HERMIT_CRAB_BASE_Z: float = 0.148
 
-# Fore-aft split 5-finger stance around CoM (~(-15, +63) mm) on floor z = FINGER_TIP_RADIUS_M.
+HERMIT_CRAB_HOME_FRAME = EntityCfg.InitialStateCfg(
+    pos=(0.0, 0.0, HERMIT_CRAB_BASE_Z),
+    rot=(0.976807, -0.207627, 0.051192, 0.010881),
+    joint_pos={
+        # Thumb (joint00..03)
+        "joint00": 0.9993,
+        "joint01": -0.8428,
+        "joint02": 0.7071,
+        "joint03": 0.2876,
+        # Index (joint10..13)
+        "joint10": -0.2088,
+        "joint11": 0.9679,
+        "joint12": 0.5882,
+        "joint13": 0.3135,
+        # Middle (joint20..23)
+        "joint20": -0.2738,
+        "joint21": 0.3532,
+        "joint22": 0.8248,
+        "joint23": 0.6908,
+        # Ring (joint30..33)
+        "joint30": -0.5584,
+        "joint31": 0.4798,
+        "joint32": 0.8143,
+        "joint33": 0.6385,
+        # Pinky (joint40..43)
+        "joint40": -0.4752,
+        "joint41": 1.1099,
+        "joint42": 0.5918,
+        "joint43": 0.2738,
+    },
+    joint_vel={".*": 0.0},
+)
+
+# Narrow 84x84 mm 5-finger stance around CoM on floor z = FINGER_TIP_RADIUS_M.
 HERMIT_CRAB_STANCE_TIP_CENTER_XY: tuple[tuple[float, float], ...] = (
-    (-0.064, 0.018),  # thumb_tip
-    (-0.062, 0.052),  # index_tip (aft-left support)
-    (-0.030, 0.116),  # middle_tip (fore-center support)
-    (+0.022, 0.082),  # ring_tip (fore-right support)
-    (+0.048, 0.042),  # pinky_tip (aft-right support)
+    (-0.0440, +0.0266),  # thumb_tip (aft-left)
+    (-0.0503, +0.0686),  # index_tip (mid-left)
+    (-0.0146, +0.1106),  # middle_tip (fore-center)
+    (+0.0232, +0.0854),  # ring_tip (fore-right)
+    (+0.0339, +0.0391),  # pinky_tip (aft-right)
 )
 
 HERMIT_CRAB_GAIT_FREQ: float = 1.2

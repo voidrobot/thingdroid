@@ -8,8 +8,11 @@ from types import MappingProxyType
 
 from mjlab.entity import EntityCfg
 
-from thingdroid_rl.robot import HOME_FRAME
-from thingdroid_rl.tasks.locomotion.constants import CRAB_HOME_FRAME, SPIDER_HOME_FRAME
+from thingdroid_rl.tasks.locomotion.constants import (
+    CRAB_HOME_FRAME,
+    HERMIT_CRAB_HOME_FRAME,
+    SPIDER_HOME_FRAME,
+)
 from thingdroid_rl.tasks.recovery.constants import (
     HANDOFF_ROOT_Z_MIN,
     RECOVERY_CRAB_TASK_ID,
@@ -62,8 +65,8 @@ HERMIT_CRAB_RECOVERY_PROFILE = RecoveryProfile(
     name="hermit_crab",
     task_id=RECOVERY_HERMIT_CRAB_TASK_ID,
     experiment_name="thingdroid_recovery_hermit_crab",
-    target_frame=HOME_FRAME,
-    target_height=0.138,
+    target_frame=HERMIT_CRAB_HOME_FRAME,
+    target_height=0.144,
     handoff_root_z_min=HANDOFF_ROOT_Z_MIN,
     stillness_min_z=0.120,
     settle_q_offsets=tuple(SETTLE_Q_OFFSETS.items()),

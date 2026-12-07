@@ -1,4 +1,4 @@
-"""Hermit-crab differential-drive 5-finger locomotion environment and PPO runner builder."""
+"""Hermit-crab omnidirectional 5-finger locomotion environment and PPO runner builder (isolated)."""
 
 from __future__ import annotations
 
@@ -35,18 +35,14 @@ from thingdroid_rl.tasks.common import (
 )
 from thingdroid_rl.tasks.locomotion.commands import AxisAlignedVelocityCommandCfg
 from thingdroid_rl.tasks.locomotion.curricula import (
-    DiffDriveCommandStage,
-    diff_drive_command_curriculum,
+    OmniCommandStage,
+    omni_command_curriculum,
 )
 from thingdroid_rl.tasks.locomotion.gait_clock import (
     gait_phase_obs,
     gait_swing_height,
 )
-from thingdroid_rl.tasks.locomotion.profiles import (
-    HERMIT_CRAB_PROFILE,
-    LocomotionProfile,
-)
-from thingdroid_rl.tasks.locomotion.spider_rewards import (
+from thingdroid_rl.tasks.locomotion.hermit_crab_rewards import (
     action_acc_l2,
     base_height_l2,
     ema_foot_propulsion_penalty,
@@ -64,6 +60,10 @@ from thingdroid_rl.tasks.locomotion.spider_rewards import (
     stillness_penalty,
     undesired_contacts,
     vel_progress,
+)
+from thingdroid_rl.tasks.locomotion.profiles import (
+    HERMIT_CRAB_PROFILE,
+    LocomotionProfile,
 )
 from thingdroid_rl.tasks.locomotion.terminations import min_base_height
 
@@ -106,42 +106,50 @@ def _load_cem_calibration(
     return ranges, swing_heights
 
 
-def _make_hermit_crab_command_cfg(
+def _make_crab_command_cfg(
     cem_ranges: dict[str, tuple[float, float]],
     *,
     play: bool,
 ) -> AxisAlignedVelocityCommandCfg:
-    fwd_r = cem_ranges.get("forward", (0.04, 0.12))
-    tpos_r = cem_ranges.get("turn_pos", (0.25, 0.65))
-    tneg_r = cem_ranges.get("turn_neg", (0.20, 0.50))
+    fwd_r = cem_ranges.get("forward", (0.04, 0.10))
+    bwd_r = cem_ranges.get("backward", (0.03, 0.08))
+    cpos_r = cem_ranges.get("crab_pos", (0.03, 0.08))
+    cneg_r = cem_ranges.get("crab_neg", (0.04, 0.10))
+    tpos_r = cem_ranges.get("turn_pos", (0.25, 0.60))
+    tneg_r = cem_ranges.get("turn_neg", (0.25, 0.65))
+    max_x = max(cpos_r[1], cneg_r[1])
+    max_y = max(fwd_r[1], bwd_r[1])
+    max_w = max(tpos_r[1], tneg_r[1])
+
     return AxisAlignedVelocityCommandCfg(
         entity_name="robot",
-        resampling_time_range=(5.0, 9.0) if play else (8.0, 12.0),
+        resampling_time_range=(5.0, 9.0) if play else (7.0, 11.0),
         rel_standing_envs=0.0,
         rel_heading_envs=0.0,
         rel_forward_envs=0.0,
         heading_command=False,
         debug_vis=True,
-        forward_prob=0.30 if play else 0.85,
-        backward_prob=0.0,
-        crab_pos_prob=0.0,
-        crab_neg_prob=0.0,
-        turn_pos_prob=0.15 if play else 0.0,
-        turn_neg_prob=0.15 if play else 0.0,
-        curve_prob=0.30 if play else 0.0,
-        omni_prob=0.0,
+        forward_prob=0.15 if play else 0.25,
+        backward_prob=0.13 if play else 0.15,
+        crab_pos_prob=0.15 if play else 0.175,
+        crab_neg_prob=0.15 if play else 0.175,
+        turn_pos_prob=0.09 if play else 0.10,
+        turn_neg_prob=0.09 if play else 0.10,
+        curve_prob=0.0,
+        omni_prob=0.14 if play else 0.0,
         forward_speed_range=fwd_r,
-        backward_speed_range=(0.0, 0.0),
-        crab_pos_speed_range=(0.0, 0.0),
-        crab_neg_speed_range=(0.0, 0.0),
+        backward_speed_range=bwd_r,
+        crab_pos_speed_range=cpos_r,
+        crab_neg_speed_range=cneg_r,
         turn_pos_speed_range=tpos_r,
         turn_neg_speed_range=tneg_r,
-        curve_speed_range=(fwd_r[0], min(fwd_r[1], 0.10)),
-        curve_yaw_range=(0.20, 0.45),
+        omni_lin_x_range=(-max_x * 0.85, max_x * 0.85),
+        omni_lin_y_range=(-max_y * 0.85, max_y * 0.85),
+        omni_yaw_range=(-0.45, 0.45),
         ranges=AxisAlignedVelocityCommandCfg.Ranges(
-            lin_vel_x=(0.0, 0.0),
-            lin_vel_y=(0.0, fwd_r[1]),
-            ang_vel_z=(-tneg_r[1], tpos_r[1]),
+            lin_vel_x=(-cneg_r[1], cpos_r[1]),
+            lin_vel_y=(-bwd_r[1], fwd_r[1]),
+            ang_vel_z=(-max_w, max_w),
         ),
     )
 
@@ -149,7 +157,7 @@ def _make_hermit_crab_command_cfg(
 def make_hermit_crab_env_cfg(
     play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
-    """Build the ThingDroid hermit-crab locomotion env config."""
+    """Build the ThingDroid crab omnidirectional locomotion env config (isolated)."""
     prof = HERMIT_CRAB_PROFILE
     cem_ranges, cem_swing_heights = _load_cem_calibration(prof)
     swing_target: float | tuple[float, ...] = (
@@ -169,7 +177,7 @@ def make_hermit_crab_env_cfg(
         play=play,
     )
 
-    cfg.commands["twist"] = _make_hermit_crab_command_cfg(cem_ranges, play=play)
+    cfg.commands["twist"] = _make_crab_command_cfg(cem_ranges, play=play)
 
     # +5 dims appended after the 66D proprioceptive prefix -> 71D Actor / 104D Critic
     # Keeps `prof.gait_freq` (1.2 Hz) to match `thingdroid_runtime` `GAIT_FREQ_HZ` contract.
@@ -541,41 +549,53 @@ def make_hermit_crab_env_cfg(
             },
         )
 
-        cfg.curriculum["diff_drive_commands"] = CurriculumTermCfg(
-            func=diff_drive_command_curriculum,
+        cfg.curriculum["omni_commands"] = CurriculumTermCfg(
+            func=omni_command_curriculum,
             params={
                 "command_name": "twist",
                 "stages": (
-                    DiffDriveCommandStage(
+                    OmniCommandStage(
                         step=0,
-                        forward_prob=0.85,
-                        turn_pos_prob=0.0,
-                        turn_neg_prob=0.0,
-                        curve_prob=0.0,
-                        resampling_time_range=(8.0, 12.0),
+                        forward_prob=0.25,
+                        backward_prob=0.15,
+                        crab_pos_prob=0.175,
+                        crab_neg_prob=0.175,
+                        turn_pos_prob=0.10,
+                        turn_neg_prob=0.10,
+                        omni_prob=0.0,
+                        resampling_time_range=(7.0, 11.0),
                     ),
-                    DiffDriveCommandStage(
+                    OmniCommandStage(
                         step=600 * NUM_STEPS_PER_ENV,
-                        forward_prob=0.45,
-                        turn_pos_prob=0.20,
-                        turn_neg_prob=0.20,
-                        curve_prob=0.0,
-                        resampling_time_range=(8.0, 12.0),
-                    ),
-                    DiffDriveCommandStage(
-                        step=1300 * NUM_STEPS_PER_ENV,
-                        forward_prob=0.30,
-                        turn_pos_prob=0.15,
-                        turn_neg_prob=0.15,
-                        curve_prob=0.30,
+                        forward_prob=0.15,
+                        backward_prob=0.13,
+                        crab_pos_prob=0.15,
+                        crab_neg_prob=0.15,
+                        turn_pos_prob=0.09,
+                        turn_neg_prob=0.09,
+                        omni_prob=0.19,
                         resampling_time_range=(5.0, 9.0),
                     ),
-                    DiffDriveCommandStage(
+                    OmniCommandStage(
+                        step=1400 * NUM_STEPS_PER_ENV,
+                        forward_prob=0.14,
+                        backward_prob=0.11,
+                        crab_pos_prob=0.14,
+                        crab_neg_prob=0.14,
+                        turn_pos_prob=0.09,
+                        turn_neg_prob=0.09,
+                        omni_prob=0.14,
+                        resampling_time_range=(5.0, 9.0),
+                    ),
+                    OmniCommandStage(
                         step=1800 * NUM_STEPS_PER_ENV,
-                        forward_prob=0.25,
-                        turn_pos_prob=0.125,
-                        turn_neg_prob=0.125,
-                        curve_prob=0.25,
+                        forward_prob=0.12,
+                        backward_prob=0.10,
+                        crab_pos_prob=0.12,
+                        crab_neg_prob=0.12,
+                        turn_pos_prob=0.09,
+                        turn_neg_prob=0.09,
+                        omni_prob=0.11,
                         resampling_time_range=(5.0, 9.0),
                     ),
                 ),
@@ -586,7 +606,7 @@ def make_hermit_crab_env_cfg(
 
 
 def make_hermit_crab_rl_cfg() -> RslRlOnPolicyRunnerCfg:
-    """Create the PPO runner configuration for Hermit-Crab locomotion."""
+    """Create the PPO runner configuration for Hermit-crab locomotion."""
     return make_thingdroid_rl_cfg(
         experiment_name=HERMIT_CRAB_PROFILE.experiment_name,
         entropy_coef=0.005,

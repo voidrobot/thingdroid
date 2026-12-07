@@ -42,7 +42,7 @@ def test_hermit_crab_env_cfg_invariants() -> None:
     assert play_cfg.observations["actor"].enable_corruption is False
 
 
-def test_hermit_crab_rollout_obs_action_dims_and_diff_drive_commands() -> None:
+def test_hermit_crab_rollout_obs_action_dims_and_omni_commands() -> None:
     cfg = make_hermit_crab_env_cfg(play=True)
     cfg.scene.num_envs = 16
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -54,11 +54,11 @@ def test_hermit_crab_rollout_obs_action_dims_and_diff_drive_commands() -> None:
         assert obs["critic"].shape == (16, 104), f"Expected critic obs (16, 104), got {obs['critic'].shape}"
         assert env.action_manager.total_action_dim == 20
 
-        # Differential-drive command invariant in play mode: vx == 0, vy >= 0, curriculum does not clobber
+        # Omnidirectional command invariant in play mode: finite 3D twist command
         cmds = env.command_manager.get_command("twist")
         assert cmds is not None
-        assert torch.allclose(cmds[:, 0], torch.zeros_like(cmds[:, 0]), atol=1e-6)
-        assert (cmds[:, 1] >= -1e-6).all()
+        assert cmds.shape == (16, 3)
+        assert torch.isfinite(cmds).all()
 
         for _ in range(10):
             actions = torch.zeros((16, 20), device=device)
