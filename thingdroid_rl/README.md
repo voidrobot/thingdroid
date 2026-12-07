@@ -39,7 +39,7 @@ thingdroid_rl/
 
 | 태스크 ID | 역할 / 스탠스 | 아카이브 디렉토리 (`checkpoints/`) | Stage 1 대표 성능 |
 | :--- | :--- | :--- | :--- |
-| `Mjlab-Locomotion-HermitCrab-ThingDroid` | 차동구동 보행 (`HOME_FRAME`) | `locomotion_hermit_crab/` (`model_2598.pt`) | 전 명령 `fall=0`, `Forward +Y +0.069 m/s`, 정지 `dq_rms=0.012` |
+| `Mjlab-Locomotion-HermitCrab-ThingDroid` | 협폭 고아치 전방향 보행 (`HERMIT_CRAB_HOME_FRAME`, `84 mm`) | `locomotion_hermit_crab/` (`model_3197.pt`) | 전 방향 `fall=0`, `Forward +Y +0.115 m/s`, `Backward -Y -0.108 m/s` (`yaw +1.7°`), `Crab ±X +0.102/-0.104 m/s`, 정지 `dq_rms=0.0071` |
 | `Mjlab-Locomotion-Spider-ThingDroid` | 방사형 전방향 보행 (`SPIDER_HOME_FRAME`) | `locomotion_spider/` (`model_2597.pt`) | 전 방향 `fall=0`, `Forward +Y +0.109 m/s` (`yaw -1.7°`), `Crab ±X ±0.105 m/s` (`|yaw| ≤ 0.4°`), 정지 `dq_rms=0.0041` |
 | `Mjlab-Locomotion-Crab-ThingDroid` | 광폭 횡개방 전방향 보행 (`CRAB_HOME_FRAME`) | `locomotion_crab/` (`model_2597.pt`) | 전 방향 `fall=0`, `Forward +Y +0.110 m/s`, `Crab ±X +0.104/-0.090 m/s`, 정지 `dq_rms=0.0046` (5지 100% 접지) |
 | `Mjlab-Recovery-HermitCrab-ThingDroid` | `HOME_FRAME` 전도 복구 (`Flat` 별칭 호환) | `recovery_hermit_crab/` (`model_1999.pt`) | 5버킷 평균 `91.9~92.5%`, `palm=0` |

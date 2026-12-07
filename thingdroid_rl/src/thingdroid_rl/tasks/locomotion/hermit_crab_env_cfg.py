@@ -504,14 +504,15 @@ def make_hermit_crab_env_cfg(
             },
         )
         # EMA DC drift penalties ramp after initial gait discovery.
+        # Strengthened yaw drift weight (-16.0) for narrow 84 mm HermitCrab stance.
         cfg.curriculum["ema_yaw_drift_ramp"] = CurriculumTermCfg(
             func=reward_weight,
             params={
                 "reward_name": "ema_yaw_drift",
                 "weight_stages": (
                     RewardWeightStage(step=0, weight=0.0),
-                    RewardWeightStage(step=600 * NUM_STEPS_PER_ENV, weight=-4.0),
-                    RewardWeightStage(step=1300 * NUM_STEPS_PER_ENV, weight=-8.0),
+                    RewardWeightStage(step=600 * NUM_STEPS_PER_ENV, weight=-8.0),
+                    RewardWeightStage(step=1300 * NUM_STEPS_PER_ENV, weight=-16.0),
                 ),
             },
         )
