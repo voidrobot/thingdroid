@@ -191,40 +191,110 @@ def ref_gait_tracking(
     return rew
 
 
-def imitation_gated_linear_velocity(
-    env: ManagerBasedRlEnv,
-    profile: LocomotionProfile,
-    command_name: str = "twist",
-    std: float = 0.10,
-    min_style_scale: float = 0.4,
-    imitation_std: float = 0.28,
-    frequency: float = 1.2,
-    asset_cfg: SceneEntityCfg = _DEFAULT_JOINTS_CFG,
-) -> torch.Tensor:
-    """Linear velocity tracking with partial multiplicative imitation gating while moving.
+class imitation_gated_linear_velocity:
+    """EMA linear velocity tracking (eliminates intra-cycle oscillation tax) with imitation gating."""
 
-    When standing (`~is_moving_cmd`), uses un-gated velocity tracking (`scale=1.0`) so braking
-    from motion to zero retains strong gradient (2-scale braking with `standing_stillness`).
-    """
-    asset = env.scene[asset_cfg.name]
-    cmd = env.command_manager.get_command(command_name)
-    assert cmd is not None
-    actual = asset.data.root_link_lin_vel_b
-    xy_err = torch.sum(torch.square(cmd[:, :2] - actual[:, :2]), dim=1)
-    z_err = torch.square(actual[:, 2])
-    vel_rew = torch.exp(-(xy_err + z_err) / (std * std))
+    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv) -> None:
+        del cfg
+        self._ema_vel = torch.zeros((env.num_envs, 2), device=env.device, dtype=torch.float32)
+        self._prev_cmd = torch.zeros((env.num_envs, 3), device=env.device, dtype=torch.float32)
 
-    moving = is_moving_cmd(env, command_name=command_name)
-    r_imit = ref_gait_tracking(
-        env,
-        profile=profile,
-        command_name=command_name,
-        frequency=frequency,
-        std=imitation_std,
-        asset_cfg=asset_cfg,
-    )
-    style_scale = min_style_scale + (1.0 - min_style_scale) * r_imit
-    return torch.where(moving, vel_rew * style_scale, vel_rew)
+    def reset(self, env_ids: torch.Tensor | None = None) -> None:
+        if env_ids is None:
+            self._ema_vel.zero_()
+            self._prev_cmd.zero_()
+        else:
+            self._ema_vel[env_ids] = 0.0
+            self._prev_cmd[env_ids] = 0.0
+
+    def __call__(
+        self,
+        env: ManagerBasedRlEnv,
+        profile: LocomotionProfile,
+        command_name: str = "twist",
+        std: float = 0.035,
+        stand_std: float = 0.10,
+        tau_s: float = 0.4,
+        min_style_scale: float = 0.4,
+        imitation_std: float = 0.28,
+        frequency: float = 1.2,
+        asset_cfg: SceneEntityCfg = _DEFAULT_JOINTS_CFG,
+    ) -> torch.Tensor:
+        asset = env.scene[asset_cfg.name]
+        cmd = env.command_manager.get_command(command_name)
+        assert cmd is not None
+        actual_xy = asset.data.root_link_lin_vel_b[:, :2]
+
+        cmd_changed = torch.any(torch.abs(cmd - self._prev_cmd) > 1e-4, dim=1)
+        self._ema_vel = torch.where(cmd_changed.unsqueeze(-1), actual_xy, self._ema_vel)
+        self._prev_cmd.copy_(cmd)
+
+        alpha = min(1.0, float(env.step_dt) / max(tau_s, 1e-3))
+        self._ema_vel = (1.0 - alpha) * self._ema_vel + alpha * actual_xy
+
+        moving = is_moving_cmd(env, command_name=command_name)
+        # Moving: track EMA XY velocity (ignores step-to-step bounce); standing: track instantaneous.
+        err_move = torch.sum(torch.square(cmd[:, :2] - self._ema_vel), dim=1)
+        vel_rew_move = torch.exp(-err_move / (std * std))
+
+        err_stand = torch.sum(torch.square(actual_xy), dim=1) + torch.square(
+            asset.data.root_link_lin_vel_b[:, 2]
+        )
+        vel_rew_stand = torch.exp(-err_stand / (stand_std * stand_std))
+
+        r_imit = ref_gait_tracking(
+            env,
+            profile=profile,
+            command_name=command_name,
+            frequency=frequency,
+            std=imitation_std,
+            asset_cfg=asset_cfg,
+        )
+        style_scale = min_style_scale + (1.0 - min_style_scale) * r_imit
+        return torch.where(moving, vel_rew_move * style_scale, vel_rew_stand)
+
+
+class ema_track_angular_velocity:
+    """EMA yaw angular velocity tracking (eliminates intra-cycle yaw oscillation tax while moving)."""
+
+    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv) -> None:
+        del cfg
+        self._ema_wz = torch.zeros(env.num_envs, device=env.device, dtype=torch.float32)
+        self._prev_cmd = torch.zeros((env.num_envs, 3), device=env.device, dtype=torch.float32)
+
+    def reset(self, env_ids: torch.Tensor | None = None) -> None:
+        if env_ids is None:
+            self._ema_wz.zero_()
+            self._prev_cmd.zero_()
+        else:
+            self._ema_wz[env_ids] = 0.0
+            self._prev_cmd[env_ids] = 0.0
+
+    def __call__(
+        self,
+        env: ManagerBasedRlEnv,
+        command_name: str = "twist",
+        std: float = 0.25,
+        stand_std: float = 0.18,
+        tau_s: float = 0.4,
+        asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
+    ) -> torch.Tensor:
+        asset = env.scene[asset_cfg.name]
+        cmd = env.command_manager.get_command(command_name)
+        assert cmd is not None
+        wz = asset.data.root_link_ang_vel_b[:, 2]
+
+        cmd_changed = torch.any(torch.abs(cmd - self._prev_cmd) > 1e-4, dim=1)
+        self._ema_wz = torch.where(cmd_changed, wz, self._ema_wz)
+        self._prev_cmd.copy_(cmd)
+
+        alpha = min(1.0, float(env.step_dt) / max(tau_s, 1e-3))
+        self._ema_wz = (1.0 - alpha) * self._ema_wz + alpha * wz
+
+        moving = is_moving_cmd(env, command_name=command_name)
+        rew_move = torch.exp(-torch.square(cmd[:, 2] - self._ema_wz) / (std * std))
+        rew_stand = torch.exp(-torch.square(wz) / (stand_std * stand_std))
+        return torch.where(moving, rew_move, rew_stand)
 
 
 class ema_yaw_drift_penalty:

@@ -23,10 +23,11 @@ def test_omni_env_cfg_invariants(cfg_fn) -> None:
     assert cfg.sim.njmax == 1500
     assert cfg.events["base_com"].mode == "reset"
     assert "omni_commands" in cfg.curriculum
-    assert cfg.rewards["yaw_drift"].weight <= -3.0
+    assert "yaw_drift" not in cfg.rewards
     assert cfg.rewards["alive"].weight > 0.0
     assert "ema_yaw_drift_ramp" in cfg.curriculum
     assert "ema_ortho_vel_ramp" in cfg.curriculum
+    assert "ema_foot_propulsion_ramp" in cfg.curriculum
     assert "action_acc_weight" in cfg.curriculum
     assert cfg.scene.num_envs == 2048
 

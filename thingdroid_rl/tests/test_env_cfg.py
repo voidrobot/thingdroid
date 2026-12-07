@@ -20,8 +20,6 @@ def test_hermit_crab_env_cfg_invariants() -> None:
     assert cfg.rewards["track_linear_velocity"].weight > 0
     assert cfg.rewards["track_angular_velocity"].weight > 0
     assert cfg.rewards["vel_progress"].weight > 0
-    assert cfg.rewards["ang_progress"].weight > 0
-    assert cfg.rewards["gait_contact_match"].weight > 0
     assert cfg.rewards["gait_swing_height"].weight > 0
     assert cfg.rewards["ref_gait_tracking"].weight > 0
     assert cfg.rewards["ref_thumb_tracking"].weight > 0
@@ -29,6 +27,7 @@ def test_hermit_crab_env_cfg_invariants() -> None:
     assert cfg.rewards["standing_contact_all"].weight > 0
     assert "ema_yaw_drift" in cfg.rewards
     assert "ema_ortho_vel" in cfg.rewards
+    assert "ema_foot_propulsion" in cfg.rewards
     assert "action_acc_l2" in cfg.rewards
     assert cfg.scene.num_envs == 2048
     assert cfg.rewards["palm_contact"].weight < 0

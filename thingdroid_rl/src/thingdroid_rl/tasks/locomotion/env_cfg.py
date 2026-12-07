@@ -41,7 +41,6 @@ from thingdroid_rl.tasks.locomotion.curricula import (
     omni_command_curriculum,
 )
 from thingdroid_rl.tasks.locomotion.gait_clock import (
-    gait_contact_match,
     gait_phase_obs,
     gait_swing_height,
 )
@@ -54,10 +53,10 @@ from thingdroid_rl.tasks.locomotion.profiles import (
 )
 from thingdroid_rl.tasks.locomotion.rewards import (
     action_acc_l2,
-    ang_progress,
     base_height_l2,
     ema_foot_propulsion_penalty,
     ema_ortho_vel_penalty,
+    ema_track_angular_velocity,
     ema_yaw_drift_penalty,
     imitation_gated_linear_velocity,
     non_tip_clearance_penalty,
@@ -70,7 +69,6 @@ from thingdroid_rl.tasks.locomotion.rewards import (
     stillness_penalty,
     undesired_contacts,
     vel_progress,
-    yaw_drift_penalty,
 )
 from thingdroid_rl.tasks.locomotion.terminations import min_base_height
 
@@ -284,14 +282,16 @@ def make_locomotion_env_cfg(
                 func=action_acc_l2,
                 weight=0.0,
             ),
-            # --- 2. 2-scale velocity tracking (always active; style-gated while moving) ---
+            # --- 2. 2-scale EMA velocity tracking (eliminates intra-cycle oscillation tax) ---
             "track_linear_velocity": RewardTermCfg(
                 func=imitation_gated_linear_velocity,
-                weight=4.0,
+                weight=4.5,
                 params={
                     "profile": prof,
                     "command_name": "twist",
-                    "std": 0.10,
+                    "std": 0.035,
+                    "stand_std": 0.10,
+                    "tau_s": 0.4,
                     "min_style_scale": 0.4,
                     "imitation_std": 0.28,
                     "frequency": prof.gait_freq,
@@ -299,9 +299,15 @@ def make_locomotion_env_cfg(
                 },
             ),
             "track_angular_velocity": RewardTermCfg(
-                func=velocity_mdp.track_angular_velocity,
-                weight=2.5,
-                params={"command_name": "twist", "std": 0.22 if is_diff else 0.18},
+                func=ema_track_angular_velocity,
+                weight=3.0,
+                params={
+                    "command_name": "twist",
+                    "std": 0.25,
+                    "stand_std": 0.18,
+                    "tau_s": 0.4,
+                    "asset_cfg": SceneEntityCfg("robot"),
+                },
             ),
             # --- 3. Moving-only imitation & EMA DC-drift suppression ---
             "ref_gait_tracking": RewardTermCfg(
@@ -334,20 +340,9 @@ def make_locomotion_env_cfg(
                     "asset_cfg": SceneEntityCfg("robot", joint_names=(r"^joint0.*",)),
                 },
             ),
-            "gait_contact_match": RewardTermCfg(
-                func=gait_contact_match,
-                weight=1.5,
-                params={
-                    "sensor_name": "feet_ground_contact",
-                    "command_name": "twist",
-                    "frequency": prof.gait_freq,
-                    "duty_factor": prof.wave_duty,
-                    "phase_offsets": prof.wave_offsets,
-                },
-            ),
             "gait_swing_height": RewardTermCfg(
                 func=gait_swing_height,
-                weight=3.0,
+                weight=2.0,
                 params={
                     "command_name": "twist",
                     "frequency": prof.gait_freq,
@@ -362,11 +357,6 @@ def make_locomotion_env_cfg(
             "vel_progress": RewardTermCfg(
                 func=vel_progress,
                 weight=10.0,
-                params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
-            ),
-            "ang_progress": RewardTermCfg(
-                func=ang_progress,
-                weight=5.0,
                 params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
             ),
             "ema_yaw_drift": RewardTermCfg(
@@ -389,11 +379,6 @@ def make_locomotion_env_cfg(
                     "f_prop_min": 0.12,
                     "asset_cfg": SceneEntityCfg("robot"),
                 },
-            ),
-            "yaw_drift": RewardTermCfg(
-                func=yaw_drift_penalty,
-                weight=-3.0,
-                params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
             ),
             "stillness": RewardTermCfg(
                 func=stillness_penalty,
@@ -559,16 +544,6 @@ def make_locomotion_env_cfg(
                     RewardWeightStage(step=0, weight=10.0),
                     RewardWeightStage(step=600 * NUM_STEPS_PER_ENV, weight=3.0),
                     RewardWeightStage(step=1300 * NUM_STEPS_PER_ENV, weight=0.0),
-                ),
-            },
-        )
-        cfg.curriculum["ang_progress_decay"] = CurriculumTermCfg(
-            func=reward_weight,
-            params={
-                "reward_name": "ang_progress",
-                "weight_stages": (
-                    RewardWeightStage(step=0, weight=5.0),
-                    RewardWeightStage(step=1300 * NUM_STEPS_PER_ENV, weight=1.5),
                 ),
             },
         )
