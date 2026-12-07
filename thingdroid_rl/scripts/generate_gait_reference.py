@@ -119,6 +119,7 @@ def _rollout_candidates(
     warmup_cycles: int,
     action_scale: float,
     tip_site_ids: list[int],
+    min_up_z_thresh: float = 0.88,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """Evaluate `N` candidate trajectories in parallel on GPU MuJoCo + BAM OpMode 5."""
     device = env.device
@@ -259,7 +260,7 @@ def _rollout_candidates(
     fprop_mean = fprop_acc / denom_eval.unsqueeze(-1)
     min_peak_ratio = torch.clamp(peak_h.min(dim=-1).values / 0.020, 0.0, 1.0)
     overswing_pen = torch.clamp(peak_h - 0.024, min=0.0).sum(dim=-1) / 0.010
-    tilt_pen = torch.clamp(0.88 - min_up_z, min=0.0)
+    tilt_pen = torch.clamp(min_up_z_thresh - min_up_z, min=0.0)
     fprop_share = torch.clamp(fprop_mean / 0.12, 0.0, 1.0).mean(dim=-1)
     bad = (ever_fell | ever_palm).float()
 
@@ -333,6 +334,10 @@ def _optimize_direction(
     best_metrics: dict[str, object] = {}
     base_metrics: dict[str, object] = {}
 
+    home_up_z = math.cos(math.radians(profile.base_pitch_deg)) * math.cos(
+        math.radians(profile.base_roll_deg)
+    )
+    min_up_z_thresh = round(home_up_z - 0.0566, 4)
     t0 = time.perf_counter()
     for it in range(iters):
         thetas = rng.normal(loc=mean, scale=std, size=(pop_size, CEM_PARAM_DIM))
@@ -361,6 +366,7 @@ def _optimize_direction(
             warmup_cycles=warmup_cycles,
             action_scale=action_scale,
             tip_site_ids=tip_site_ids,
+            min_up_z_thresh=min_up_z_thresh,
         )
         scores = scores_t.cpu().numpy()
 
