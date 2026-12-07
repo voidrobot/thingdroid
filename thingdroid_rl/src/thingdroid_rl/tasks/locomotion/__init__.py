@@ -79,7 +79,7 @@ from thingdroid_rl.tasks.locomotion.reference_gait import (
     solve_frame_dls_ik,
     solve_parameterized_wave_ik,
 )
-from thingdroid_rl.tasks.locomotion.rewards import (
+from thingdroid_rl.tasks.locomotion.spider_rewards import (
     action_acc_l2,
     ang_progress,
     base_height_l2,
