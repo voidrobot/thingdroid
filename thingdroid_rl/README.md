@@ -41,7 +41,7 @@ thingdroid_rl/
 | :--- | :--- | :--- | :--- |
 | `Mjlab-Locomotion-HermitCrab-ThingDroid` | 차동구동 보행 (`HOME_FRAME`) | `locomotion_hermit_crab/` (`model_2598.pt`) | 전 명령 `fall=0`, `Forward +Y +0.069 m/s`, 정지 `dq_rms=0.012` |
 | `Mjlab-Locomotion-Spider-ThingDroid` | 방사형 전방향 보행 (`SPIDER_HOME_FRAME`) | `locomotion_spider/` (`model_2597.pt`) | 전 방향 `fall=0`, `Forward +Y +0.109 m/s` (`yaw -1.7°`), `Crab ±X ±0.105 m/s` (`|yaw| ≤ 0.4°`), 정지 `dq_rms=0.0041` |
-| `Mjlab-Locomotion-Crab-ThingDroid` | 광폭 횡개방 전방향 보행 (`CRAB_HOME_FRAME`) | `locomotion_crab/` (`model_2598.pt`) | 전 방향 `fall=0`, `Crab ±X +0.082/-0.089 m/s`, 정지 `dq_rms=0.015` |
+| `Mjlab-Locomotion-Crab-ThingDroid` | 광폭 횡개방 전방향 보행 (`CRAB_HOME_FRAME`) | `locomotion_crab/` (`model_2597.pt`) | 전 방향 `fall=0`, `Forward +Y +0.110 m/s`, `Crab ±X +0.104/-0.090 m/s`, 정지 `dq_rms=0.0046` (5지 100% 접지) |
 | `Mjlab-Recovery-HermitCrab-ThingDroid` | `HOME_FRAME` 전도 복구 (`Flat` 별칭 호환) | `recovery_hermit_crab/` (`model_1999.pt`) | 5버킷 평균 `91.9~92.5%`, `palm=0` |
 | `Mjlab-Recovery-Spider-ThingDroid` | `SPIDER_HOME_FRAME` 전도 복구 | `recovery_spider/` (`model_2598.pt`) | 5버킷 평균 `81.2%` (`wrist_back 100%`), `palm=0` |
 | `Mjlab-Recovery-Crab-ThingDroid` | `CRAB_HOME_FRAME` 전도 복구 | `recovery_crab/` (`model_1999.pt`) | 5버킷 평균 **`96.2%`**, `dq_rms ≤ 0.010`, `palm=0` |
