@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import math
-import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -207,6 +206,7 @@ class LocomotionTuningCfg:
         _DEFAULT_STANDING_JOINT_STILLNESS_STAGES
     )
     omni_command_stages: tuple[OmniCommandStage, ...] = _DEFAULT_OMNI_COMMAND_STAGES
+    curriculum_ramp_steps: int = 100 * NUM_STEPS_PER_ENV
 
     # --- Domain randomization & PPO runner ---
     foot_friction_range: tuple[float, float] = (0.7, 1.2)
@@ -233,6 +233,8 @@ class LocomotionTuningCfg:
             steps = [s.step for s in stages]
             if steps != sorted(steps):
                 raise ValueError(f"LocomotionTuningCfg.{name} steps must be non-decreasing: {steps}")
+        if self.curriculum_ramp_steps < 0:
+            raise ValueError("curriculum_ramp_steps must be non-negative.")
 
 
 def _initial_stage_weight(stages: tuple[RewardWeightStage, ...]) -> float:
@@ -254,14 +256,11 @@ def _load_cem_calibration(
         if "gait_freq" in data:
             cem_freq = float(data["gait_freq"])
             if not math.isclose(cem_freq, profile.gait_freq, abs_tol=1e-2):
-                warnings.warn(
+                raise ValueError(
                     f"CEM artifact {profile.references_npz} gait_freq={cem_freq:.3f} Hz does not "
-                    f"match profile.gait_freq={profile.gait_freq:.3f} Hz; falling back to default "
-                    f"calibration. Regenerate with --freq {profile.gait_freq}.",
-                    RuntimeWarning,
-                    stacklevel=2,
+                    f"match profile.gait_freq={profile.gait_freq:.3f} Hz. "
+                    f"Regenerate with --freq {profile.gait_freq}."
                 )
-                return {}, None, None, None
         dirs = [str(d) for d in data["directions"].tolist()]
         v_par = np.asarray(data["v_par"])
         wz_mean = np.asarray(data["wz_mean"])
@@ -674,7 +673,7 @@ def build_locomotion_env_cfg(
     )
 
     if not play:
-        ramp_steps = 100 * NUM_STEPS_PER_ENV
+        ramp_steps = tuning.curriculum_ramp_steps
         cfg.curriculum["action_rate_weight"] = CurriculumTermCfg(
             func=reward_weight,
             params={

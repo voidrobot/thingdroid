@@ -15,8 +15,10 @@ pub const RECOVERY_SETTLE_HOLD_S: f64 = 0.5;
 pub const RECOVERY_MAX_ATTEMPTS: u8 = 3;
 pub const FALLEN_LIMP_DWELL_S: f64 = 0.5;
 pub const FALLD_BOOT_GRACE_S: f64 = 5.0;
-pub const HANDOFF_COS_SIM_MIN: f64 = 0.92;
-pub const HANDOFF_QRMS_MAX: f64 = 0.70;
+pub const HANDOFF_COS_SIM_MIN: f64 = 0.96;
+pub const HANDOFF_QRMS_MAX: f64 = 0.35;
+pub const HANDOFF_ANG_VEL_MAX: f64 = 0.50;
+pub const HANDOFF_DQ_RMS_MAX: f64 = 0.35;
 pub const UPRIGHT_STAND_COS_MIN: f64 = 0.90;
 pub const UPRIGHT_STAND_QRMS_MAX: f64 = 0.45;
 
@@ -374,7 +376,13 @@ impl StateMachine {
         let next_t = elapsed_s + ctx.dt_s;
         let cos_g = gravity_cos_sim(ctx.sensors.projected_gravity, gait);
         let q_rms = joint_rms(&ctx.sensors.positions, default_joint_pos(gait));
-        let settled = !ctx.fall.fallen && cos_g >= HANDOFF_COS_SIM_MIN && q_rms <= HANDOFF_QRMS_MAX;
+        let gyro_norm = vec3_norm(ctx.sensors.gyro);
+        let dq_rms = joint_vel_rms(&ctx.sensors.velocities);
+        let settled = !ctx.fall.fallen
+            && cos_g >= HANDOFF_COS_SIM_MIN
+            && q_rms <= HANDOFF_QRMS_MAX
+            && gyro_norm <= HANDOFF_ANG_VEL_MAX
+            && dq_rms <= HANDOFF_DQ_RMS_MAX;
         let next_hold = if settled { hold_s + ctx.dt_s } else { 0.0 };
 
         if next_hold >= RECOVERY_SETTLE_HOLD_S {
@@ -570,6 +578,15 @@ fn joint_rms(a: &[f64; NUM_JOINTS], b: &[f64; NUM_JOINTS]) -> f64 {
         })
         .sum();
     (sum / NUM_JOINTS as f64).sqrt()
+}
+
+fn joint_vel_rms(v: &[f64; NUM_JOINTS]) -> f64 {
+    let sum: f64 = v.iter().map(|x| x * x).sum();
+    (sum / NUM_JOINTS as f64).sqrt()
+}
+
+fn vec3_norm(v: [f64; 3]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 #[cfg(test)]
@@ -885,6 +902,60 @@ mod tests {
         }
         assert_eq!(fsm.state_name(), StateName::Fault);
         assert_eq!(fsm.fault_reason(), Some(&FaultReason::FallDetectorTimeout));
+    }
+
+    #[test]
+    fn recovery_handoff_requires_low_gyro_and_joint_vel() {
+        let mut fsm = StateMachine::new(FsmConfig::default());
+        let mut pol = ZeroPolicyEvaluator;
+        let dt = Duration::from_millis(20);
+        let tilted = SensorFrame {
+            positions: FLAT_PALM_Q,
+            velocities: [0.0; NUM_JOINTS],
+            gyro: [0.0; 3],
+            projected_gravity: [1.0, 0.0, 0.0],
+            fault_flags: 0,
+        };
+        let landed_fallen = Some(FallStatus {
+            fallen: true,
+            landed: true,
+            cos_g: 0.0,
+            gyro_norm: 0.0,
+            seq: 1,
+        });
+
+        let _ = fsm.tick(
+            dt,
+            &tilted,
+            CmdVel::default(),
+            Some(ModeCommand::Stand),
+            landed_fallen,
+            &mut pol,
+        );
+        assert_eq!(fsm.state_name(), StateName::Recovering);
+
+        // Upright pose but excessive gyro (> 0.50 rad/s) must block handoff
+        let mut spinning = upright_spider();
+        spinning.gyro = [0.6, 0.0, 0.0];
+        for _ in 0..40 {
+            let _ = fsm.tick(dt, &spinning, CmdVel::default(), None, ok_fall(), &mut pol);
+        }
+        assert_eq!(fsm.state_name(), StateName::Recovering);
+
+        // Upright pose but excessive joint velocity (> 0.35 rad/s) must block handoff
+        let mut jittering = upright_spider();
+        jittering.velocities = [0.5; NUM_JOINTS];
+        for _ in 0..40 {
+            let _ = fsm.tick(dt, &jittering, CmdVel::default(), None, ok_fall(), &mut pol);
+        }
+        assert_eq!(fsm.state_name(), StateName::Recovering);
+
+        // Calm upright pose for 0.5s -> hands off cleanly to Walking
+        let calm = upright_spider();
+        for _ in 0..30 {
+            let _ = fsm.tick(dt, &calm, CmdVel::default(), None, ok_fall(), &mut pol);
+        }
+        assert_eq!(fsm.state_name(), StateName::Walking);
     }
 
     #[test]
