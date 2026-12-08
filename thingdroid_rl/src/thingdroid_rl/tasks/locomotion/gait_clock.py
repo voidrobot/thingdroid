@@ -100,14 +100,21 @@ def gait_contact_match(
     frequency: float = 1.2,
     duty_factor: float = 0.78,
     phase_offsets: tuple[float, ...] = _DEFAULT_WAVE_OFFSETS,
+    dir_phase_offsets: tuple[tuple[float, ...], ...] | None = None,
 ) -> torch.Tensor:
     """Reward matching scheduled stance/swing contact state per finger (all-stance when standing)."""
     sensor: ContactSensor = env.scene[sensor_name]
     assert sensor.data.found is not None
     in_contact = sensor.data.found > 0
     phi = gait_phase(env, frequency=frequency)
-    offsets = _cached_offsets(phase_offsets, env.device)
-    local_phi = (phi.unsqueeze(-1) + offsets.unsqueeze(0)) % 1.0
+    if dir_phase_offsets is not None:
+        cmd = env.command_manager.get_command(command_name)
+        assert cmd is not None
+        dom_dir = _dominant_direction_index(cmd)
+        offsets = _cached_dir_table(dir_phase_offsets, env.device)[dom_dir]
+    else:
+        offsets = _cached_offsets(phase_offsets, env.device).unsqueeze(0)
+    local_phi = (phi.unsqueeze(-1) + offsets) % 1.0
     want_stance = local_phi < duty_factor
     active = is_moving_cmd(env, command_name=command_name)
     match_move = (in_contact == want_stance).float().mean(dim=1)

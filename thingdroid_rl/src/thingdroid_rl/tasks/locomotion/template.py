@@ -41,6 +41,7 @@ from thingdroid_rl.tasks.locomotion.curricula import (
     omni_command_curriculum,
 )
 from thingdroid_rl.tasks.locomotion.gait_clock import (
+    gait_contact_match,
     gait_phase_obs,
     gait_swing_height,
 )
@@ -184,6 +185,8 @@ class LocomotionTuningCfg:
 
     # --- 3. Moving-only imitation & EMA DC-drift weights ---
     gait_swing_height_weight: float = 2.0
+    gait_contact_match_weight: float = 0.0
+    min_swing_height_m: float = 0.006
     stillness_weight: float = -3.0
     foot_slip_weight: float = -0.2
     soft_landing_weight: float = -1e-4
@@ -243,6 +246,8 @@ def _initial_stage_weight(stages: tuple[RewardWeightStage, ...]) -> float:
 
 def _load_cem_calibration(
     profile: LocomotionProfile,
+    *,
+    min_swing_height_m: float = 0.006,
 ) -> tuple[
     dict[str, tuple[float, float]],
     tuple[float, ...] | None,
@@ -280,8 +285,9 @@ def _load_cem_calibration(
             hi = round(min(0.65, max(0.45, 1.15 * w_cem)), 3)
             ranges[d] = (lo, hi)
 
-    # Per-finger CEM clearance clamped to [6, 28] mm (avoids over-clamping low-swing Crab directions).
-    mean_h_m = np.clip(peak_h_mm.mean(axis=0) / 1000.0, 0.006, 0.028)
+    # Per-finger CEM clearance clamped to [min_swing_height_m, 28 mm].
+    max_swing_height_m = max(0.028, min_swing_height_m)
+    mean_h_m = np.clip(peak_h_mm.mean(axis=0) / 1000.0, min_swing_height_m, max_swing_height_m)
     swing_heights = tuple(round(float(x), 4) for x in mean_h_m)
 
     dir_to_idx = {d: i for i, d in enumerate(dirs)}
@@ -292,7 +298,7 @@ def _load_cem_calibration(
         po_rows: list[tuple[float, ...]] = []
         for d in GAIT_DIRECTIONS:
             idx = dir_to_idx[d]
-            row_h = np.clip(peak_h_mm[idx] / 1000.0, 0.006, 0.028)
+            row_h = np.clip(peak_h_mm[idx] / 1000.0, min_swing_height_m, max_swing_height_m)
             h_rows.append(tuple(round(float(x), 4) for x in row_h))
             if thetas is not None and thetas.shape[1] >= 20:
                 po_rows.append(
@@ -368,7 +374,8 @@ def build_locomotion_env_cfg(
 ) -> ManagerBasedRlEnvCfg:
     """Assemble an omnidirectional 5-finger locomotion env config from `profile` and `tuning`."""
     cem_ranges, cem_swing_heights, dir_phase_offsets, dir_target_heights = _load_cem_calibration(
-        profile
+        profile,
+        min_swing_height_m=tuning.min_swing_height_m,
     )
     swing_target: float | tuple[float, ...] = (
         cem_swing_heights if cem_swing_heights is not None else profile.lift_height
@@ -524,6 +531,24 @@ def build_locomotion_env_cfg(
                     "std": 0.010,
                     "asset_cfg": SceneEntityCfg("robot", site_names=FINGER_TIP_SITES),
                 },
+            ),
+            **(
+                {
+                    "gait_contact_match": RewardTermCfg(
+                        func=gait_contact_match,
+                        weight=tuning.gait_contact_match_weight,
+                        params={
+                            "sensor_name": "feet_ground_contact",
+                            "command_name": "twist",
+                            "frequency": profile.gait_freq,
+                            "duty_factor": profile.wave_duty,
+                            "phase_offsets": profile.wave_offsets,
+                            "dir_phase_offsets": dir_phase_offsets,
+                        },
+                    )
+                }
+                if tuning.gait_contact_match_weight > 0.0
+                else {}
             ),
             "vel_progress": RewardTermCfg(
                 func=vel_progress,
