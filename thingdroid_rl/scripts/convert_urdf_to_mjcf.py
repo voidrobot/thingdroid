@@ -19,11 +19,24 @@ import argparse
 import math
 import shutil
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 
 import mujoco
 import numpy as np
 import trimesh
+
+COLLADA_NS = {"c": "http://www.collada.org/2005/11/COLLADASchema"}
+
+
+@dataclass(frozen=True)
+class DaeMaterial:
+    """Material appearance extracted from a COLLADA (.dae) effect."""
+
+    name: str
+    rgba: tuple[float, float, float, float]
+    specular: float
+    shininess: float
 
 DEFAULT_URDF = Path(
     "references/allegro_hand_v6/allegro_hand_v6_description/urdf/allegro_hand_v6_f_right.urdf"
@@ -53,6 +66,126 @@ def _rpy_to_matrix(rpy: tuple[float, float, float]) -> np.ndarray:
 
 def _parse_xyz(text: str) -> np.ndarray:
     return np.array([float(v) for v in text.split()], dtype=np.float64)
+
+
+def _extract_dae_materials_and_submeshes(
+    mesh_dir: Path,
+    assets_dir: Path,
+    mesh_stems: set[str],
+) -> tuple[dict[str, DaeMaterial], dict[str, list[tuple[str, str]]]]:
+    """Parse COLLADA (.dae) materials and split multi-material meshes into per-material STLs.
+
+    Single-material meshes keep their original `<stem>.STL` file and only receive a material
+    binding. Multi-material meshes are split into `<stem>__<material>.STL` sub-meshes so MuJoCo
+    renders every material region with its original COLLADA diffuse/specular/shininess values.
+    """
+    materials: dict[str, DaeMaterial] = {}
+    mesh_subparts: dict[str, list[tuple[str, str]]] = {}
+
+    for stem in sorted(mesh_stems):
+        dae_path = mesh_dir / f"{stem}.dae"
+        if not dae_path.exists():
+            continue
+        root = ET.parse(dae_path).getroot()
+
+        # Map effect_id -> (rgba, specular, shininess)
+        effects: dict[str, tuple[tuple[float, float, float, float], float, float]] = {}
+        for eff in root.findall(".//c:library_effects/c:effect", COLLADA_NS):
+            eid = eff.attrib["id"]
+            diff_el = eff.find(".//c:diffuse/c:color", COLLADA_NS)
+            spec_el = eff.find(".//c:specular/c:color", COLLADA_NS)
+            shin_el = eff.find(".//c:shininess/c:float", COLLADA_NS)
+            diff_vals = [float(v) for v in diff_el.text.split()] if diff_el is not None else [0.8, 0.8, 0.8, 1.0]
+            if len(diff_vals) == 3:
+                diff_vals.append(1.0)
+            rgba = (diff_vals[0], diff_vals[1], diff_vals[2], diff_vals[3])
+            if spec_el is not None:
+                spec_rgb = [float(v) for v in spec_el.text.split()[:3]]
+                specular = float(np.clip(np.mean(spec_rgb), 0.0, 1.0))
+            else:
+                specular = 0.2
+            # COLLADA Phong shininess is in [0, 128]; MuJoCo normalizes shininess to [0, 1].
+            shin_raw = float(shin_el.text.strip()) if shin_el is not None else 30.0
+            shininess = float(np.clip(shin_raw / 128.0, 0.0, 1.0))
+            effects[eid] = (rgba, specular, shininess)
+
+        # Map material_id -> clean MuJoCo material name
+        mat_id_to_name: dict[str, str] = {}
+        for mat_el in root.findall(".//c:library_materials/c:material", COLLADA_NS):
+            mid = mat_el.attrib["id"]
+            inst_eff = mat_el.find("c:instance_effect", COLLADA_NS)
+            if inst_eff is None:
+                continue
+            eid = inst_eff.attrib["url"].lstrip("#")
+            if eid not in effects:
+                continue
+            short_name = mid.removesuffix("-material")
+            mj_mat_name = f"allegro_{short_name}"
+            mat_id_to_name[mid] = mj_mat_name
+            if mj_mat_name not in materials:
+                rgba, specular, shininess = effects[eid]
+                materials[mj_mat_name] = DaeMaterial(
+                    name=mj_mat_name,
+                    rgba=rgba,
+                    specular=specular,
+                    shininess=shininess,
+                )
+
+        mesh_el = root.find(".//c:library_geometries/c:geometry/c:mesh", COLLADA_NS)
+        if mesh_el is None:
+            continue
+        tris_list = mesh_el.findall("c:triangles", COLLADA_NS)
+        if not tris_list:
+            continue
+
+        # Single-material DAE: reuse the existing `<stem>.STL` directly with material binding.
+        if len(tris_list) == 1:
+            mid = tris_list[0].attrib.get("material", "")
+            mj_mat_name = mat_id_to_name.get(mid)
+            if mj_mat_name is not None:
+                mesh_subparts[stem] = [(stem, mj_mat_name)]
+            continue
+
+        # Multi-material DAE: extract vertices and split triangles per material.
+        vertices_el = mesh_el.find("c:vertices", COLLADA_NS)
+        pos_input = vertices_el.find("c:input[@semantic='POSITION']", COLLADA_NS)
+        pos_src_id = pos_input.attrib["source"].lstrip("#")
+        pos_src = mesh_el.find(f"c:source[@id='{pos_src_id}']/c:float_array", COLLADA_NS)
+        all_verts = np.fromstring(pos_src.text, sep=" ", dtype=np.float64).reshape(-1, 3)
+
+        subparts: list[tuple[str, str]] = []
+        for tris in tris_list:
+            mid = tris.attrib.get("material", "")
+            mj_mat_name = mat_id_to_name.get(mid)
+            if mj_mat_name is None:
+                continue
+            inputs = tris.findall("c:input", COLLADA_NS)
+            stride = max(int(el.attrib["offset"]) for el in inputs) + 1
+            vert_offset = next(
+                int(el.attrib["offset"]) for el in inputs if el.attrib.get("semantic") == "VERTEX"
+            )
+            p_el = tris.find("c:p", COLLADA_NS)
+            if p_el is None or not p_el.text:
+                continue
+            idx = np.fromstring(p_el.text, sep=" ", dtype=np.int64)
+            v_idx = idx[vert_offset::stride].reshape(-1, 3)
+            if len(v_idx) == 0:
+                continue
+            uniq_verts, inv = np.unique(v_idx, return_inverse=True)
+            sub_mesh = trimesh.Trimesh(
+                vertices=all_verts[uniq_verts],
+                faces=inv.reshape(-1, 3),
+                process=False,
+            )
+            short_mat = mj_mat_name.removeprefix("allegro_")
+            sub_name = f"{stem}__{short_mat}"
+            sub_mesh.export(assets_dir / f"{sub_name}.STL")
+            subparts.append((sub_name, mj_mat_name))
+
+        if subparts:
+            mesh_subparts[stem] = subparts
+
+    return materials, mesh_subparts
 
 
 def _extract_urdf_metadata(urdf_path: Path) -> tuple[dict[str, str], dict[str, np.ndarray], list[tuple[str, str]]]:
@@ -218,18 +351,80 @@ def convert_urdf_to_mjcf(
     link_stl, tip_meta, parent_child_pairs = _extract_urdf_metadata(urdf_path)
     patched_urdf = _patch_urdf_with_floating_root(urdf_path, assets_dir, mesh_dir)
 
+    mesh_stems = {p.stem for p in assets_dir.glob("*.STL") if "__" not in p.stem}
+    dae_materials, mesh_subparts = _extract_dae_materials_and_submeshes(
+        mesh_dir=mesh_dir,
+        assets_dir=assets_dir,
+        mesh_stems=mesh_stems,
+    )
+
     mesh_assets = {p.name: p.read_bytes() for p in assets_dir.glob("*.STL")}
     spec = mujoco.MjSpec.from_string(patched_urdf, assets=mesh_assets)
     spec.modelname = "thingdroid_right"
     spec.compiler.meshdir = "assets"
     spec.compiler.autolimits = True
 
-    # Mark all imported STL geoms as visual-only
-    for geom in spec.geoms:
+    # Register COLLADA materials on the MjSpec
+    for mat in dae_materials.values():
+        mj_mat = spec.add_material()
+        mj_mat.name = mat.name
+        mj_mat.rgba = list(mat.rgba)
+        mj_mat.specular = mat.specular
+        mj_mat.shininess = mat.shininess
+
+    # Register split sub-meshes for multi-material links
+    registered_meshes = {m.name for m in spec.meshes}
+    for subparts in mesh_subparts.values():
+        for sub_name, _ in subparts:
+            if sub_name not in registered_meshes:
+                mj_mesh = spec.add_mesh()
+                mj_mesh.name = sub_name
+                mj_mesh.file = f"{sub_name}.STL"
+                registered_meshes.add(sub_name)
+
+    # Mark all imported STL geoms as visual-only and apply per-material sub-meshes
+    unused_orig_meshes: set[str] = set()
+    for geom in list(spec.geoms):
         geom.contype = 0
         geom.conaffinity = 0
         geom.group = 2
-        geom.rgba = [0.85, 0.85, 0.88, 1.0]
+        geom.density = 0.0
+        orig_mesh = geom.meshname
+        subparts = mesh_subparts.get(orig_mesh)
+        if not subparts:
+            geom.rgba = [0.85, 0.85, 0.88, 1.0]
+            continue
+
+        first_sub, first_mat = subparts[0]
+        geom.meshname = first_sub
+        geom.material = first_mat
+        if len(subparts) > 1:
+            unused_orig_meshes.add(orig_mesh)
+            parent_body = geom.parent
+            geom_frame = geom.frame
+            for sub_name, mat_name in subparts[1:]:
+                sub_geom = parent_body.add_geom(
+                    type=mujoco.mjtGeom.mjGEOM_MESH,
+                    meshname=sub_name,
+                    material=mat_name,
+                    pos=list(geom.pos),
+                    quat=list(geom.quat),
+                    contype=0,
+                    conaffinity=0,
+                    group=2,
+                    density=0.0,
+                )
+                if geom_frame is not None:
+                    sub_geom.set_frame(geom_frame)
+
+    # Drop unreferenced combined mesh assets after multi-material splitting
+    for mj_mesh in list(spec.meshes):
+        if mj_mesh.name in unused_orig_meshes:
+            spec.delete(mj_mesh)
+    for stem in unused_orig_meshes:
+        stale = assets_dir / f"{stem}.STL"
+        if stale.exists():
+            stale.unlink()
 
     # Verify root_body exists
     root_body = spec.body("root_body")
@@ -269,7 +464,7 @@ def convert_urdf_to_mjcf(
         if bname in ("world", "root_body") or bname.endswith(("_s1", "_s2", "_s3")):
             continue
         if bname in link_stl:
-            stl_path = assets_dir / link_stl[bname]
+            stl_path = mesh_dir / link_stl[bname]
             shrink = 0.003 if bname == "base_link" else 0.0015
             center, half = _compute_mesh_box(stl_path, shrink=shrink)
             # For distal links (*_3), trim the -X fingertip end so the named fingertip
@@ -294,7 +489,7 @@ def convert_urdf_to_mjcf(
         distal_body = spec.body(f"{finger}_3")
         assert distal_body is not None, f"Missing distal body {finger}_3"
         xyz, rot, pad_stl = tip_meta[finger]
-        pad_center_local, _ = _compute_mesh_box(assets_dir / pad_stl, shrink=0.0)
+        pad_center_local, _ = _compute_mesh_box(mesh_dir / pad_stl, shrink=0.0)
         tip_pos = xyz + rot @ pad_center_local
 
         tip_geom = distal_body.add_geom()
