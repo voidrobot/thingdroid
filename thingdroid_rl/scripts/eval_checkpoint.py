@@ -18,14 +18,6 @@ COMMAND_SETS: dict[str, list[tuple[str, tuple[float, float, float]]]] = {
         ("Forward +Y 0.12", (0.0, 0.12, 0.0)),
         ("Forward +Y 0.18", (0.0, 0.18, 0.0)),
     ],
-    "diff_drive": [
-        ("Stand (0)", (0.0, 0.0, 0.0)),
-        ("Forward +Y 0.12", (0.0, 0.12, 0.0)),
-        ("Turn +Z 0.50", (0.0, 0.0, 0.50)),
-        ("Turn -Z 0.35", (0.0, 0.0, -0.35)),
-        ("Curve +Y/+Z", (0.0, 0.10, 0.30)),
-        ("Curve +Y/-Z", (0.0, 0.10, -0.30)),
-    ],
     "all": [
         ("Stand (0)", (0.0, 0.0, 0.0)),
         ("Forward +Y 0.12", (0.0, 0.12, 0.0)),
@@ -52,7 +44,7 @@ def main() -> None:
     parser.add_argument(
         "--target",
         choices=tuple(COMMAND_SETS.keys()),
-        default="diff_drive",
+        default="all",
         help="Command subset to evaluate.",
     )
     parser.add_argument("--num-envs", type=int, default=16)

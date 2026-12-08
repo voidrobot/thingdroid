@@ -102,8 +102,7 @@ def _wrap_pi(angle: torch.Tensor) -> torch.Tensor:
 
 
 def _directions_for_profile(profile: LocomotionProfile) -> tuple[GaitDirection, ...]:
-    if profile.steering_mode == "diff_drive":
-        return ("forward", "turn_pos", "turn_neg")
+    del profile
     return GAIT_DIRECTIONS
 
 
@@ -466,7 +465,7 @@ def generate_for_profile(
     action_scale = float(cfg.actions["joint_pos"].scale)
 
     print(
-        f"\n=== CEM Locomotion Reference: profile={profile.name} ({profile.steering_mode}) "
+        f"\n=== CEM Locomotion Reference: profile={profile.name} (omni) "
         f"freq={freq:.2f}Hz stride={stride:.4f}m pop={pop_size} iters={iters} device={device} ===",
         flush=True,
     )
@@ -538,7 +537,6 @@ def generate_for_profile(
             np.savez_compressed(
                 out_path,
                 profile_name=np.array(profile.name),
-                steering_mode=np.array(profile.steering_mode),
                 directions=np.array(directions),
                 q_trajs=np.stack([r["q_traj"] for r in results], axis=0).astype(np.float32),
                 q_obs_trajs=np.stack([r["q_obs_traj"] for r in results], axis=0).astype(np.float32),

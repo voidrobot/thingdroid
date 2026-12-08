@@ -219,8 +219,6 @@ def main() -> None:
     args = parser.parse_args()
 
     profile = get_locomotion_profile(args.pattern)
-    if profile.steering_mode == "diff_drive" and args.gait not in ("forward", "turn_pos", "turn_neg"):
-        parser.error(f"--gait {args.gait!r} is only supported with omnidirectional patterns (spider, crab).")
     if args.use_cem:
         q_traj, init_pos, init_quat, meta = load_cem_reference_gait(profile, args.gait)
         freq = float(meta["gait_freq"])

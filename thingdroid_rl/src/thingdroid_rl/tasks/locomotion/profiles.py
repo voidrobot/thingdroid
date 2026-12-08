@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Literal
 
 from mjlab.entity import EntityCfg
 
@@ -38,8 +37,6 @@ from thingdroid_rl.tasks.locomotion.constants import (
 )
 from thingdroid_rl.tasks.task_ids import CRAB_TASK_ID, HERMIT_CRAB_TASK_ID, SPIDER_TASK_ID
 
-SteeringMode = Literal["diff_drive", "omni"]
-
 
 @dataclass(frozen=True)
 class LocomotionProfile:
@@ -48,7 +45,6 @@ class LocomotionProfile:
     name: str
     task_id: str
     experiment_name: str
-    steering_mode: SteeringMode
     home_frame: EntityCfg.InitialStateCfg = field(hash=False)
     stance_tip_center_xy: tuple[tuple[float, float], ...]
     base_pitch_deg: float
@@ -64,8 +60,6 @@ class LocomotionProfile:
     yaw_stride_rad: float = 0.28
     lift_height: float = 0.024
     weight_shift_xy: tuple[float, float] = (0.006, 0.006)
-    yaw_drift_weight: float = -8.0
-    swing_height_weight: float = 3.5
 
     @property
     def references_npz(self) -> Path:
@@ -77,7 +71,6 @@ HERMIT_CRAB_PROFILE = LocomotionProfile(
     name="hermit_crab",
     task_id=HERMIT_CRAB_TASK_ID,
     experiment_name="thingdroid_hermit_crab",
-    steering_mode="omni",
     home_frame=HERMIT_CRAB_HOME_FRAME,
     stance_tip_center_xy=HERMIT_CRAB_STANCE_TIP_CENTER_XY,
     base_pitch_deg=HERMIT_CRAB_BASE_PITCH_DEG,
@@ -93,15 +86,12 @@ HERMIT_CRAB_PROFILE = LocomotionProfile(
     yaw_stride_rad=0.24,
     lift_height=0.025,
     weight_shift_xy=(0.008, 0.008),
-    yaw_drift_weight=-1.0,
-    swing_height_weight=2.5,
 )
 
 SPIDER_PROFILE = LocomotionProfile(
     name="spider",
     task_id=SPIDER_TASK_ID,
     experiment_name="thingdroid_spider",
-    steering_mode="omni",
     home_frame=SPIDER_HOME_FRAME,
     stance_tip_center_xy=SPIDER_STANCE_TIP_CENTER_XY,
     base_pitch_deg=SPIDER_BASE_PITCH_DEG,
@@ -117,15 +107,12 @@ SPIDER_PROFILE = LocomotionProfile(
     yaw_stride_rad=0.28,
     lift_height=0.025,
     weight_shift_xy=(0.006, 0.006),
-    yaw_drift_weight=-8.0,
-    swing_height_weight=3.5,
 )
 
 CRAB_PROFILE = LocomotionProfile(
     name="crab",
     task_id=CRAB_TASK_ID,
     experiment_name="thingdroid_crab",
-    steering_mode="omni",
     home_frame=CRAB_HOME_FRAME,
     stance_tip_center_xy=CRAB_STANCE_TIP_CENTER_XY,
     base_pitch_deg=CRAB_BASE_PITCH_DEG,
@@ -141,8 +128,6 @@ CRAB_PROFILE = LocomotionProfile(
     yaw_stride_rad=0.28,
     lift_height=0.022,
     weight_shift_xy=(0.006, 0.006),
-    yaw_drift_weight=-8.0,
-    swing_height_weight=3.5,
 )
 
 LOCOMOTION_PROFILES = MappingProxyType(

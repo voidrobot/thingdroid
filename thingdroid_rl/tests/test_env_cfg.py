@@ -5,7 +5,23 @@ from __future__ import annotations
 import torch
 from mjlab.envs import ManagerBasedRlEnv
 
-from thingdroid_rl.tasks.locomotion import make_hermit_crab_env_cfg
+from thingdroid_rl.tasks.common import NUM_STEPS_PER_ENV, RewardWeightStage
+from thingdroid_rl.tasks.locomotion import (
+    CRAB_PROFILE,
+    HERMIT_CRAB_PROFILE,
+    SPIDER_PROFILE,
+    LocomotionTuningCfg,
+    build_locomotion_env_cfg,
+    build_locomotion_rl_cfg,
+    make_crab_env_cfg,
+    make_crab_rl_cfg,
+    make_hermit_crab_env_cfg,
+    make_hermit_crab_rl_cfg,
+    make_locomotion_env_cfg,
+    make_locomotion_rl_cfg,
+    make_spider_env_cfg,
+    make_spider_rl_cfg,
+)
 
 
 def test_hermit_crab_env_cfg_invariants() -> None:
@@ -69,3 +85,55 @@ def test_hermit_crab_rollout_obs_action_dims_and_omni_commands() -> None:
             assert not terminated.any(), "Robot fell immediately on zero action at HOME"
     finally:
         env.close()
+
+
+def test_locomotion_template_equivalence_and_task_tuning_overrides() -> None:
+    """Verify all 3 patterns share the same 4-zone reward schema while applying per-task tuning."""
+    spider = make_spider_env_cfg(play=False)
+    crab = make_crab_env_cfg(play=False)
+    hermit = make_hermit_crab_env_cfg(play=False)
+
+    # Identical 4-zone reward schema and curriculum slots across all 3 patterns
+    assert set(spider.rewards.keys()) == set(crab.rewards.keys()) == set(hermit.rewards.keys())
+    assert set(spider.curriculum.keys()) == set(crab.curriculum.keys()) == set(hermit.curriculum.keys())
+
+    # Router equivalence
+    assert set(make_locomotion_env_cfg("spider").rewards.keys()) == set(spider.rewards.keys())
+    assert set(make_locomotion_env_cfg("crab").rewards.keys()) == set(crab.rewards.keys())
+    assert set(make_locomotion_env_cfg("hermit_crab").rewards.keys()) == set(hermit.rewards.keys())
+
+    # Verified per-task tuning differences
+    spider_yaw_stages = spider.curriculum["ema_yaw_drift_ramp"].params["weight_stages"]
+    crab_yaw_stages = crab.curriculum["ema_yaw_drift_ramp"].params["weight_stages"]
+    hermit_yaw_stages = hermit.curriculum["ema_yaw_drift_ramp"].params["weight_stages"]
+    assert [(s.step, s.weight) for s in spider_yaw_stages] == [
+        (0, 0.0),
+        (600 * NUM_STEPS_PER_ENV, -4.0),
+        (1300 * NUM_STEPS_PER_ENV, -8.0),
+    ]
+    assert spider_yaw_stages == crab_yaw_stages
+    assert [(s.step, s.weight) for s in hermit_yaw_stages] == [
+        (0, 0.0),
+        (600 * NUM_STEPS_PER_ENV, -8.0),
+        (1300 * NUM_STEPS_PER_ENV, -16.0),
+    ]
+
+    # Per-task PPO runner max_iterations
+    assert make_spider_rl_cfg().max_iterations == 2600
+    assert make_crab_rl_cfg().max_iterations == 2600
+    assert make_hermit_crab_rl_cfg().max_iterations == 3200
+    assert make_locomotion_rl_cfg(HERMIT_CRAB_PROFILE).max_iterations == 3200
+
+    # Any shared default field can be overridden per-task via LocomotionTuningCfg
+    custom_tuning = LocomotionTuningCfg(
+        base_height_weight=-30.0,
+        action_rate_stages=(RewardWeightStage(step=0, weight=-0.05),),
+        max_iterations=1800,
+    )
+    custom_env = build_locomotion_env_cfg(CRAB_PROFILE, custom_tuning, play=False)
+    custom_rl = build_locomotion_rl_cfg(SPIDER_PROFILE, custom_tuning)
+    assert custom_env.rewards["base_height"].weight == -30.0
+    assert custom_env.curriculum["action_rate_weight"].params["weight_stages"] == (
+        RewardWeightStage(step=0, weight=-0.05),
+    )
+    assert custom_rl.max_iterations == 1800

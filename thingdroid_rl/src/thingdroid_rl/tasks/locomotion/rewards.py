@@ -52,14 +52,9 @@ def _get_ref_torch_tables(
     key = (profile.name, str(device), has_cem, stride, yaw_stride_rad, lift_height)
     cached = _REF_TORCH_CACHE.get(key)
     if cached is None:
-        directions: tuple[GaitDirection, ...] = (
-            ("forward", "turn_pos", "turn_neg")
-            if profile.steering_mode == "diff_drive"
-            else GAIT_DIRECTIONS
-        )
         tables: dict[GaitDirection, torch.Tensor] = {}
         scales: dict[GaitDirection, float] = {}
-        for direction in directions:
+        for direction in GAIT_DIRECTIONS:
             if has_cem:
                 q_np, _, _, meta = load_cem_reference_gait(profile, direction, source="obs")
                 if direction in ("turn_pos", "turn_neg"):
@@ -120,69 +115,44 @@ def ref_gait_tracking(
     cmd = env.command_manager.get_command(command_name)
     assert cmd is not None
 
-    if profile.steering_mode == "diff_drive":
-        q_fwd = _interp_table(tables["forward"], i0, i1, alpha)[:, jids]
-        q_tpos = _interp_table(tables["turn_pos"], i0, i1, alpha)[:, jids]
-        q_tneg = _interp_table(tables["turn_neg"], i0, i1, alpha)[:, jids]
+    dq_fwd = _interp_table(tables["forward"], i0, i1, alpha)[:, jids] - q_home
+    dq_bwd = _interp_table(tables["backward"], i0, i1, alpha)[:, jids] - q_home
+    dq_cpos = _interp_table(tables["crab_pos"], i0, i1, alpha)[:, jids] - q_home
+    dq_cneg = _interp_table(tables["crab_neg"], i0, i1, alpha)[:, jids] - q_home
+    dq_tpos = _interp_table(tables["turn_pos"], i0, i1, alpha)[:, jids] - q_home
+    dq_tneg = _interp_table(tables["turn_neg"], i0, i1, alpha)[:, jids] - q_home
 
-        has_fwd = cmd[:, 1] > lin_cmd_thresh
-        has_pos_z = cmd[:, 2] >= ang_cmd_thresh
-        has_neg_z = cmd[:, 2] <= -ang_cmd_thresh
+    vx, vy, wz = cmd[:, 0], cmd[:, 1], cmd[:, 2]
+    lin_active = torch.norm(cmd[:, :2], dim=1) > lin_cmd_thresh
+    sx = torch.where(
+        vx >= 0.0,
+        torch.full_like(vx, ref_scales.get("crab_pos", ref_vx_scale)),
+        torch.full_like(vx, ref_scales.get("crab_neg", ref_vx_scale)),
+    )
+    sy = torch.where(
+        vy >= 0.0,
+        torch.full_like(vy, ref_scales.get("forward", ref_vy_scale)),
+        torch.full_like(vy, ref_scales.get("backward", ref_vy_scale)),
+    )
+    sw = torch.where(
+        wz >= 0.0,
+        torch.full_like(wz, ref_scales.get("turn_pos", ref_wz_scale)),
+        torch.full_like(wz, ref_scales.get("turn_neg", ref_wz_scale)),
+    )
+    wx = torch.where(lin_active, torch.clamp(vx / sx, -1.0, 1.0), torch.zeros_like(vx))
+    wy = torch.where(lin_active, torch.clamp(vy / sy, -1.0, 1.0), torch.zeros_like(vy))
+    w_yaw = torch.where(
+        wz.abs() > ang_cmd_thresh, torch.clamp(wz / sw, -1.0, 1.0), torch.zeros_like(wz)
+    )
 
-        curve_turn_blend = 1.0 - curve_fwd_blend
-        target = q_home
-        target = torch.where((has_fwd & (~has_pos_z) & (~has_neg_z)).unsqueeze(-1), q_fwd, target)
-        target = torch.where(((~has_fwd) & has_pos_z).unsqueeze(-1), q_tpos, target)
-        target = torch.where(((~has_fwd) & has_neg_z).unsqueeze(-1), q_tneg, target)
-        target = torch.where(
-            (has_fwd & has_pos_z).unsqueeze(-1),
-            curve_fwd_blend * q_fwd + curve_turn_blend * q_tpos,
-            target,
-        )
-        target = torch.where(
-            (has_fwd & has_neg_z).unsqueeze(-1),
-            curve_fwd_blend * q_fwd + curve_turn_blend * q_tneg,
-            target,
-        )
-    else:
-        dq_fwd = _interp_table(tables["forward"], i0, i1, alpha)[:, jids] - q_home
-        dq_bwd = _interp_table(tables["backward"], i0, i1, alpha)[:, jids] - q_home
-        dq_cpos = _interp_table(tables["crab_pos"], i0, i1, alpha)[:, jids] - q_home
-        dq_cneg = _interp_table(tables["crab_neg"], i0, i1, alpha)[:, jids] - q_home
-        dq_tpos = _interp_table(tables["turn_pos"], i0, i1, alpha)[:, jids] - q_home
-        dq_tneg = _interp_table(tables["turn_neg"], i0, i1, alpha)[:, jids] - q_home
+    dq_x = torch.where((wx >= 0.0).unsqueeze(-1), dq_cpos, dq_cneg)
+    dq_y = torch.where((wy >= 0.0).unsqueeze(-1), dq_fwd, dq_bwd)
+    dq_z = torch.where((w_yaw >= 0.0).unsqueeze(-1), dq_tpos, dq_tneg)
 
-        vx, vy, wz = cmd[:, 0], cmd[:, 1], cmd[:, 2]
-        lin_active = torch.norm(cmd[:, :2], dim=1) > lin_cmd_thresh
-        sx = torch.where(
-            vx >= 0.0,
-            torch.full_like(vx, ref_scales.get("crab_pos", ref_vx_scale)),
-            torch.full_like(vx, ref_scales.get("crab_neg", ref_vx_scale)),
-        )
-        sy = torch.where(
-            vy >= 0.0,
-            torch.full_like(vy, ref_scales.get("forward", ref_vy_scale)),
-            torch.full_like(vy, ref_scales.get("backward", ref_vy_scale)),
-        )
-        sw = torch.where(
-            wz >= 0.0,
-            torch.full_like(wz, ref_scales.get("turn_pos", ref_wz_scale)),
-            torch.full_like(wz, ref_scales.get("turn_neg", ref_wz_scale)),
-        )
-        wx = torch.where(lin_active, torch.clamp(vx / sx, -1.0, 1.0), torch.zeros_like(vx))
-        wy = torch.where(lin_active, torch.clamp(vy / sy, -1.0, 1.0), torch.zeros_like(vy))
-        w_yaw = torch.where(
-            wz.abs() > ang_cmd_thresh, torch.clamp(wz / sw, -1.0, 1.0), torch.zeros_like(wz)
-        )
-
-        dq_x = torch.where((wx >= 0.0).unsqueeze(-1), dq_cpos, dq_cneg)
-        dq_y = torch.where((wy >= 0.0).unsqueeze(-1), dq_fwd, dq_bwd)
-        dq_z = torch.where((w_yaw >= 0.0).unsqueeze(-1), dq_tpos, dq_tneg)
-
-        ax, ay, az = wx.abs(), wy.abs(), w_yaw.abs()
-        denom = torch.clamp(ax + ay + az, min=1.0).unsqueeze(-1)
-        delta = (ax.unsqueeze(-1) * dq_x + ay.unsqueeze(-1) * dq_y + az.unsqueeze(-1) * dq_z) / denom
-        target = q_home + delta
+    ax, ay, az = wx.abs(), wy.abs(), w_yaw.abs()
+    denom = torch.clamp(ax + ay + az, min=1.0).unsqueeze(-1)
+    delta = (ax.unsqueeze(-1) * dq_x + ay.unsqueeze(-1) * dq_y + az.unsqueeze(-1) * dq_z) / denom
+    target = q_home + delta
 
     mse = torch.mean(torch.square(q_cur - target), dim=1)
     rew = torch.exp(-mse / (std * std))
