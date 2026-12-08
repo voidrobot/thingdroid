@@ -144,7 +144,7 @@ def make_thingdroid_robot_cfg(
         collisions=(collision,),
         articulation=EntityArticulationInfoCfg(
             actuators=(make_xc330_actuator_cfg(play=play, json_path=json_path),),
-            soft_joint_pos_limit_factor=0.9,
+            soft_joint_pos_limit_factor=0.96,
         ),
     )
 
@@ -158,7 +158,7 @@ THINGDROID_RIGHT_ROBOT_CFG = EntityCfg(
     collisions=(FIVE_FINGER_COLLISION,),
     articulation=EntityArticulationInfoCfg(
         actuators=(XC330_PROVISIONAL_ACTUATOR_CFG,),
-        soft_joint_pos_limit_factor=0.9,
+        soft_joint_pos_limit_factor=0.96,
     ),
 )
 

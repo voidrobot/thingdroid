@@ -8,12 +8,12 @@ obs_groups:
   - critic
 save_interval: 200
 experiment_name: thingdroid_crab
-run_name: crab_v1_gate6
+run_name: ab_pilot_crab_v2_final
 logger: tensorboard
 wandb_project: mjlab
 wandb_tags: !!python/tuple []
 resume: true
-load_run: 2026-12-07_17-55-36_crab_v1_gate4_5
+load_run: 2026-12-08_13-13-23_ab_pilot_crab_v2_mid
 load_checkpoint: model_1398.pt
 clip_actions: null
 upload_model: true

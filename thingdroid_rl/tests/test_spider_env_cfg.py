@@ -50,7 +50,7 @@ def test_omni_rollout_obs_mass_and_zero_action_stability(cfg_fn) -> None:
     try:
         obs, _ = env.reset()
         assert obs["actor"].shape == (16, 71)
-        assert obs["critic"].shape == (16, 104)
+        assert obs["critic"].shape == (16, 114)
         assert env.action_manager.total_action_dim == 20
 
         body_mass = env.sim.model.body_mass

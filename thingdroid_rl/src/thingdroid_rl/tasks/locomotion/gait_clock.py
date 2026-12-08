@@ -17,15 +17,49 @@ if TYPE_CHECKING:
 _DEFAULT_ROBOT_CFG = SceneEntityCfg("robot")
 _DEFAULT_WAVE_OFFSETS: tuple[float, ...] = (0.0, 0.2, 0.4, 0.6, 0.8)
 _OFFSET_TENSOR_CACHE: dict[tuple[str, tuple[float, ...]], torch.Tensor] = {}
+_DIR_TABLE_CACHE: dict[tuple[str, tuple[tuple[float, ...], ...]], torch.Tensor] = {}
 
 
 def _cached_offsets(phase_offsets: tuple[float, ...], device: str | torch.device) -> torch.Tensor:
-    key = (str(device), phase_offsets)
+    key = (str(torch.device(device)), phase_offsets)
     tensor = _OFFSET_TENSOR_CACHE.get(key)
     if tensor is None:
         tensor = torch.tensor(phase_offsets, device=device, dtype=torch.float32)
         _OFFSET_TENSOR_CACHE[key] = tensor
     return tensor
+
+
+def _cached_dir_table(
+    table: tuple[tuple[float, ...], ...], device: str | torch.device
+) -> torch.Tensor:
+    key = (str(torch.device(device)), table)
+    tensor = _DIR_TABLE_CACHE.get(key)
+    if tensor is None:
+        tensor = torch.tensor(table, device=device, dtype=torch.float32)
+        _DIR_TABLE_CACHE[key] = tensor
+    return tensor
+
+
+def _dominant_direction_index(cmd: torch.Tensor) -> torch.Tensor:
+    """Map 3D twist command `(vx, vy, wz)` to canonical direction index 0..5.
+
+    Index order matches `GAIT_DIRECTIONS`:
+    0=forward(+Y), 1=backward(-Y), 2=crab_pos(+X), 3=crab_neg(-X), 4=turn_pos(+Z), 5=turn_neg(-Z).
+    """
+    vx, vy, wz = cmd[:, 0], cmd[:, 1], cmd[:, 2]
+    lin_active = torch.norm(cmd[:, :2], dim=1) > 0.02
+    y_dom = vy.abs() >= vx.abs()
+    lin_idx = torch.where(
+        y_dom,
+        torch.where(vy >= 0.0, torch.zeros_like(vx, dtype=torch.long), torch.ones_like(vx, dtype=torch.long)),
+        torch.where(vx >= 0.0, torch.full_like(vx, 2, dtype=torch.long), torch.full_like(vx, 3, dtype=torch.long)),
+    )
+    turn_idx = torch.where(
+        wz >= 0.0,
+        torch.full_like(vx, 4, dtype=torch.long),
+        torch.full_like(vx, 5, dtype=torch.long),
+    )
+    return torch.where(lin_active, lin_idx, turn_idx)
 
 
 def gait_phase(env: ManagerBasedRlEnv, frequency: float = 1.2) -> torch.Tensor:
@@ -88,23 +122,44 @@ def gait_swing_height(
     duty_factor: float = 0.78,
     phase_offsets: tuple[float, ...] = _DEFAULT_WAVE_OFFSETS,
     target_height: float | tuple[float, ...] = 0.026,
+    dir_phase_offsets: tuple[tuple[float, ...], ...] | None = None,
+    dir_target_heights: tuple[tuple[float, ...], ...] | None = None,
     tip_radius: float = FINGER_TIP_RADIUS_M,
     std: float = 0.010,
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
 ) -> torch.Tensor:
-    """Reward lifting each swing-phase fingertip along a sinusoidal clearance arc up to `target_height`."""
+    """Reward lifting each swing-phase fingertip along a sinusoidal clearance arc up to `target_height`.
+
+    When `dir_phase_offsets` / `dir_target_heights` (shape `(6, 5)` matching `GAIT_DIRECTIONS`)
+    are provided from CEM calibration, per-direction phase offsets and swing heights are used.
+    Normalized by active swing count `is_swing.sum().clamp(min=1.0)`.
+    """
     asset = env.scene[asset_cfg.name]
+    cmd = env.command_manager.get_command(command_name)
+    assert cmd is not None
     phi = gait_phase(env, frequency=frequency)
-    offsets = _cached_offsets(phase_offsets, env.device)
-    local_phi = (phi.unsqueeze(-1) + offsets.unsqueeze(0)) % 1.0
+
+    dom_dir = _dominant_direction_index(cmd) if (dir_phase_offsets is not None or dir_target_heights is not None) else None
+    if dir_phase_offsets is not None and dom_dir is not None:
+        offsets = _cached_dir_table(dir_phase_offsets, env.device)[dom_dir]  # (N, 5)
+    else:
+        offsets = _cached_offsets(phase_offsets, env.device).unsqueeze(0)
+
+    local_phi = (phi.unsqueeze(-1) + offsets) % 1.0
     is_swing = local_phi >= duty_factor
     swing_prog = torch.clamp((local_phi - duty_factor) / max(1.0 - duty_factor, 1e-6), 0.0, 1.0)
-    if isinstance(target_height, tuple):
+
+    if dir_target_heights is not None and dom_dir is not None:
+        th: float | torch.Tensor = _cached_dir_table(dir_target_heights, env.device)[dom_dir]
+    elif isinstance(target_height, tuple):
         th = _cached_offsets(target_height, env.device).unsqueeze(0)
     else:
         th = target_height
+
     h_target = th * torch.sin(math.pi * swing_prog)
     h_actual = torch.clamp(asset.data.site_pos_w[:, asset_cfg.site_ids, 2] - tip_radius, min=0.0)
     track = torch.exp(-torch.square((h_actual - h_target) / std))
     active = is_moving_cmd(env, command_name=command_name)
-    return (track * is_swing.float()).mean(dim=1) * active.float()
+    swing_f = is_swing.float()
+    denom = swing_f.sum(dim=1).clamp(min=1.0)
+    return (track * swing_f).sum(dim=1) / denom * active.float()

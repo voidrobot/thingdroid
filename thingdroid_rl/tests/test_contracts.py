@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -12,7 +14,12 @@ from mjlab.envs import ManagerBasedRlEnv
 
 from thingdroid_rl.robot import NOMINAL_TOTAL_MASS_KG
 from thingdroid_rl.tasks.locomotion import (
+    CRAB_PROFILE,
+    GAIT_DIRECTIONS,
+    HERMIT_CRAB_PROFILE,
+    SPIDER_PROFILE,
     get_hermit_crab_reference_gait,
+    load_cem_reference_gait,
     make_hermit_crab_env_cfg,
 )
 from thingdroid_rl.tasks.recovery import make_recovery_env_cfg
@@ -92,10 +99,80 @@ def test_reference_gait_trajectories_finite() -> None:
     q_turn, _, _, metrics_turn = get_hermit_crab_reference_gait("turn_pos", yaw_stride_rad=0.24)
     assert q_fwd.shape == (64, 20)
     assert q_turn.shape == (64, 20)
+    assert not q_fwd.flags.writeable
+    assert not pos.flags.writeable
+    assert not quat.flags.writeable
     assert np.isfinite(q_fwd).all() and np.isfinite(q_turn).all()
     assert pos.shape == (3,) and quat.shape == (4,)
     assert metrics_fwd.max_tip_pos_err_mm < 15.0
     assert metrics_turn.max_tip_pos_err_mm < 15.0
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [HERMIT_CRAB_PROFILE, SPIDER_PROFILE, CRAB_PROFILE],
+    ids=["hermit_crab", "spider", "crab"],
+)
+def test_cem_reference_gaits_all_profiles_and_directions(profile) -> None:
+    if not profile.references_npz.is_file():
+        pytest.skip(f"CEM reference npz not present: {profile.references_npz}")
+    for direction in GAIT_DIRECTIONS:
+        q_obs, init_pos, init_quat, meta = load_cem_reference_gait(profile, direction, source="obs")
+        assert q_obs.shape == (64, 20)
+        assert init_pos.shape == (3,)
+        assert init_quat.shape == (4,)
+        assert np.isfinite(q_obs).all()
+        assert math.isclose(float(meta["gait_freq"]), profile.gait_freq, abs_tol=1e-2)
+
+
+def test_python_rust_runtime_stance_and_policy_parity() -> None:
+    """Verify key Python RL constants match Rust `thingdroid_runtime` (`stance.rs` & `policy.rs`)."""
+    runtime_core = (
+        Path(__file__).resolve().parents[2]
+        / "thingdroid_runtime"
+        / "crates"
+        / "thingdroid-core"
+        / "src"
+    )
+    stance_rs = runtime_core / "stance.rs"
+    policy_rs = runtime_core / "policy.rs"
+    if not stance_rs.is_file() or not policy_rs.is_file():
+        pytest.skip("thingdroid_runtime not present alongside thingdroid_rl")
+
+    stance_text = stance_rs.read_text(encoding="utf-8")
+    policy_text = policy_rs.read_text(encoding="utf-8")
+
+    def _const_float(text: str, name: str) -> float:
+        m = re.search(rf"const\s+{name}\s*:\s*f64\s*=\s*([0-9eE.+\-]+)\s*;", text)
+        assert m is not None, f"Missing Rust f64 const {name}"
+        return float(m.group(1))
+
+    def _const_usize(text: str, name: str) -> int:
+        m = re.search(rf"const\s+{name}\s*:\s*usize\s*=\s*(\d+)\s*;", text)
+        assert m is not None, f"Missing Rust usize const {name}"
+        return int(m.group(1))
+
+    def _const_array20(text: str, name: str) -> list[float]:
+        m = re.search(rf"pub\s+const\s+{name}\s*:\s*\[f64;\s*NUM_JOINTS\]\s*=\s*\[([^\]]+)\]", text)
+        assert m is not None, f"Missing Rust array const {name}"
+        return [float(tok.strip()) for tok in m.group(1).split(",") if tok.strip()]
+
+    assert _const_float(stance_text, "LOCOMOTION_ACTION_SCALE") == pytest.approx(0.5)
+    assert _const_float(stance_text, "GAIT_FREQ_HZ") == pytest.approx(SPIDER_PROFILE.gait_freq)
+    assert _const_usize(policy_text, "LOCOMOTION_OBS_DIM") == 71
+    assert _const_usize(policy_text, "RECOVERY_OBS_DIM") == 66
+    assert _const_float(policy_text, "STANDING_LIN_THRESH") == pytest.approx(0.02)
+    assert _const_float(policy_text, "STANDING_ANG_THRESH") == pytest.approx(0.15)
+
+    joint_names = [f"joint{f}{j}" for f in range(5) for j in range(4)]
+    for rust_name, prof in (
+        ("HERMIT_CRAB_Q", HERMIT_CRAB_PROFILE),
+        ("SPIDER_Q", SPIDER_PROFILE),
+        ("CRAB_Q", CRAB_PROFILE),
+    ):
+        rust_q = _const_array20(stance_text, rust_name)
+        py_q = [float(prof.home_frame.joint_pos[jn]) for jn in joint_names]
+        assert np.allclose(rust_q, py_q, atol=1e-4), f"Joint parity mismatch for {rust_name}"
 
 
 @pytest.mark.parametrize(

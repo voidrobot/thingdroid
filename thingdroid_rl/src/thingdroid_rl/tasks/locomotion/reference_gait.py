@@ -344,7 +344,7 @@ def get_reference_gait(
     if direction not in dispatch:
         raise ValueError(f"Unknown gait direction: {direction!r}")
     sx, sy, yaw = dispatch[direction]
-    result = _solve_5finger_wave_ik(
+    q_traj, init_pos, init_quat, metrics = _solve_5finger_wave_ik(
         profile,
         num_phases=num_phases,
         stride_x=sx,
@@ -354,6 +354,10 @@ def get_reference_gait(
         duty_factor=df,
         phase_offsets=po,
     )
+    q_traj.setflags(write=False)
+    init_pos.setflags(write=False)
+    init_quat.setflags(write=False)
+    result = (q_traj, init_pos, init_quat, metrics)
     _IK_CACHE[key] = result
     return result
 
@@ -496,26 +500,26 @@ def load_cem_reference_gait(
             f"CEM reference gait artifact not found: {npz_path}. "
             f"Generate it with scripts/generate_gait_reference.py --profile {profile.name}"
         )
-    data = np.load(npz_path, allow_pickle=False)
-    directions = [str(d) for d in data["directions"].tolist()]
-    if direction not in directions:
-        raise KeyError(
-            f"Direction {direction!r} not in {npz_path.name} (available: {directions})"
-        )
-    idx = directions.index(direction)
-    traj_key = "q_obs_trajs" if (source == "obs" and "q_obs_trajs" in data) else "q_trajs"
-    q_traj = np.asarray(data[traj_key][idx], dtype=np.float32)
-    init_pos = np.asarray(data["init_pos"][idx], dtype=np.float64)
-    init_quat = np.asarray(data["init_quat"][idx], dtype=np.float64)
-    meta: dict[str, object] = {
-        "gait_freq": float(data["gait_freq"]),
-        "v_par": float(data["v_par"][idx]),
-        "v_perp": float(data["v_perp"][idx]),
-        "wz_mean": float(data["wz_mean"][idx]),
-        "yaw_deg": float(data["yaw_deg"][idx]),
-        "peak_h_mm": tuple(round(float(x), 1) for x in data["peak_h_mm"][idx]),
-        "fall": bool(data["fall"][idx]),
-        "palm": bool(data["palm"][idx]),
-        "score": float(data["score"][idx]),
-    }
+    with np.load(npz_path, allow_pickle=False) as data:
+        directions = [str(d) for d in data["directions"].tolist()]
+        if direction not in directions:
+            raise KeyError(
+                f"Direction {direction!r} not in {npz_path.name} (available: {directions})"
+            )
+        idx = directions.index(direction)
+        traj_key = "q_obs_trajs" if (source == "obs" and "q_obs_trajs" in data) else "q_trajs"
+        q_traj = np.asarray(data[traj_key][idx], dtype=np.float32)
+        init_pos = np.asarray(data["init_pos"][idx], dtype=np.float64)
+        init_quat = np.asarray(data["init_quat"][idx], dtype=np.float64)
+        meta: dict[str, object] = {
+            "gait_freq": float(data["gait_freq"]),
+            "v_par": float(data["v_par"][idx]),
+            "v_perp": float(data["v_perp"][idx]),
+            "wz_mean": float(data["wz_mean"][idx]),
+            "yaw_deg": float(data["yaw_deg"][idx]),
+            "peak_h_mm": tuple(round(float(x), 1) for x in data["peak_h_mm"][idx]),
+            "fall": bool(data["fall"][idx]),
+            "palm": bool(data["palm"][idx]),
+            "score": float(data["score"][idx]),
+        }
     return q_traj, init_pos, init_quat, meta

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import math
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -44,11 +46,13 @@ from thingdroid_rl.tasks.locomotion.gait_clock import (
     gait_swing_height,
 )
 from thingdroid_rl.tasks.locomotion.profiles import LocomotionProfile
+from thingdroid_rl.tasks.locomotion.reference_gait import GAIT_DIRECTIONS
 from thingdroid_rl.tasks.locomotion.rewards import (
     action_acc_l2,
     base_height_l2,
     ema_foot_propulsion_penalty,
     ema_ortho_vel_penalty,
+    ema_reward_state_obs,
     ema_track_angular_velocity,
     ema_yaw_drift_penalty,
     imitation_gated_linear_velocity,
@@ -63,7 +67,7 @@ from thingdroid_rl.tasks.locomotion.rewards import (
     undesired_contacts,
     vel_progress,
 )
-from thingdroid_rl.tasks.locomotion.terminations import min_base_height
+from thingdroid_rl.tasks.locomotion.terminations import min_base_height, relative_bad_orientation
 
 _DEFAULT_ACTION_RATE_STAGES: tuple[RewardWeightStage, ...] = (
     RewardWeightStage(step=0, weight=-0.001),
@@ -78,11 +82,11 @@ _DEFAULT_ACTION_ACC_STAGES: tuple[RewardWeightStage, ...] = (
 )
 _DEFAULT_REF_GAIT_DECAY_STAGES: tuple[RewardWeightStage, ...] = (
     RewardWeightStage(step=0, weight=4.0),
-    RewardWeightStage(step=1000 * NUM_STEPS_PER_ENV, weight=3.0),
+    RewardWeightStage(step=1000 * NUM_STEPS_PER_ENV, weight=2.0),
 )
 _DEFAULT_REF_THUMB_DECAY_STAGES: tuple[RewardWeightStage, ...] = (
     RewardWeightStage(step=0, weight=5.5),
-    RewardWeightStage(step=1000 * NUM_STEPS_PER_ENV, weight=4.0),
+    RewardWeightStage(step=1000 * NUM_STEPS_PER_ENV, weight=2.5),
 )
 _DEFAULT_VEL_PROGRESS_DECAY_STAGES: tuple[RewardWeightStage, ...] = (
     RewardWeightStage(step=0, weight=10.0),
@@ -174,21 +178,13 @@ class LocomotionTuningCfg:
     self_collision_weight: float = -1.0
     dof_pos_limits_weight: float = -1.5
     dof_torques_weight: float = -0.02
-    action_rate_l2_weight: float = -0.001
-    action_acc_l2_weight: float = 0.0
 
     # --- 2. 2-scale EMA velocity tracking weights ---
     track_linear_velocity_weight: float = 4.5
     track_angular_velocity_weight: float = 3.0
 
     # --- 3. Moving-only imitation & EMA DC-drift weights ---
-    ref_gait_tracking_weight: float = 4.0
-    ref_thumb_tracking_weight: float = 5.5
     gait_swing_height_weight: float = 2.0
-    vel_progress_weight: float = 10.0
-    ema_yaw_drift_weight: float = 0.0
-    ema_ortho_vel_weight: float = 0.0
-    ema_foot_propulsion_weight: float = 0.0
     stillness_weight: float = -3.0
     foot_slip_weight: float = -0.2
     soft_landing_weight: float = -1e-4
@@ -197,9 +193,8 @@ class LocomotionTuningCfg:
     standing_stillness_weight: float = 4.0
     standing_pose_weight: float = 1.5
     standing_contact_all_weight: float = 2.5
-    standing_joint_stillness_weight: float = 0.0
 
-    # --- Curriculum schedules ---
+    # --- Curriculum schedules (stage[0].weight is the SSOT initial weight) ---
     action_rate_stages: tuple[RewardWeightStage, ...] = _DEFAULT_ACTION_RATE_STAGES
     action_acc_stages: tuple[RewardWeightStage, ...] = _DEFAULT_ACTION_ACC_STAGES
     ref_gait_decay_stages: tuple[RewardWeightStage, ...] = _DEFAULT_REF_GAIT_DECAY_STAGES
@@ -219,25 +214,59 @@ class LocomotionTuningCfg:
     max_iterations: int = 2600
     save_interval: int = 200
 
+    def __post_init__(self) -> None:
+        stage_fields = (
+            ("action_rate_stages", self.action_rate_stages),
+            ("action_acc_stages", self.action_acc_stages),
+            ("ref_gait_decay_stages", self.ref_gait_decay_stages),
+            ("ref_thumb_decay_stages", self.ref_thumb_decay_stages),
+            ("vel_progress_decay_stages", self.vel_progress_decay_stages),
+            ("ema_yaw_drift_stages", self.ema_yaw_drift_stages),
+            ("ema_ortho_vel_stages", self.ema_ortho_vel_stages),
+            ("ema_foot_propulsion_stages", self.ema_foot_propulsion_stages),
+            ("standing_joint_stillness_stages", self.standing_joint_stillness_stages),
+            ("omni_command_stages", self.omni_command_stages),
+        )
+        for name, stages in stage_fields:
+            if not stages:
+                raise ValueError(f"LocomotionTuningCfg.{name} must be non-empty.")
+            steps = [s.step for s in stages]
+            if steps != sorted(steps):
+                raise ValueError(f"LocomotionTuningCfg.{name} steps must be non-decreasing: {steps}")
+
+
+def _initial_stage_weight(stages: tuple[RewardWeightStage, ...]) -> float:
+    return float(stages[0].weight)
+
 
 def _load_cem_calibration(
     profile: LocomotionProfile,
-) -> tuple[dict[str, tuple[float, float]], tuple[float, ...] | None]:
-    """Derive physically achievable command speed ranges & per-finger swing heights from CEM `.npz`."""
+) -> tuple[
+    dict[str, tuple[float, float]],
+    tuple[float, ...] | None,
+    tuple[tuple[float, ...], ...] | None,
+    tuple[tuple[float, ...], ...] | None,
+]:
+    """Derive achievable command speed ranges, per-direction swing heights & CEM phase offsets."""
     if not profile.references_npz.is_file():
-        return {}, None
-    data = np.load(profile.references_npz, allow_pickle=False)
-    if "gait_freq" in data:
-        cem_freq = float(data["gait_freq"])
-        if not math.isclose(cem_freq, profile.gait_freq, abs_tol=1e-2):
-            raise ValueError(
-                f"CEM artifact {profile.references_npz} gait_freq={cem_freq:.3f} Hz does not "
-                f"match profile.gait_freq={profile.gait_freq:.3f} Hz. Regenerate with --freq {profile.gait_freq}."
-            )
-    dirs = [str(d) for d in data["directions"].tolist()]
-    v_par = data["v_par"]
-    wz_mean = data["wz_mean"]
-    peak_h_mm = data["peak_h_mm"]  # (D, 5)
+        return {}, None, None, None
+    with np.load(profile.references_npz, allow_pickle=False) as data:
+        if "gait_freq" in data:
+            cem_freq = float(data["gait_freq"])
+            if not math.isclose(cem_freq, profile.gait_freq, abs_tol=1e-2):
+                warnings.warn(
+                    f"CEM artifact {profile.references_npz} gait_freq={cem_freq:.3f} Hz does not "
+                    f"match profile.gait_freq={profile.gait_freq:.3f} Hz; falling back to default "
+                    f"calibration. Regenerate with --freq {profile.gait_freq}.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                return {}, None, None, None
+        dirs = [str(d) for d in data["directions"].tolist()]
+        v_par = np.asarray(data["v_par"])
+        wz_mean = np.asarray(data["wz_mean"])
+        peak_h_mm = np.asarray(data["peak_h_mm"])  # (D, 5)
+        thetas = np.asarray(data["thetas"]) if "thetas" in data else None
 
     ranges: dict[str, tuple[float, float]] = {}
     for idx, d in enumerate(dirs):
@@ -252,14 +281,38 @@ def _load_cem_calibration(
             hi = round(min(0.65, max(0.45, 1.15 * w_cem)), 3)
             ranges[d] = (lo, hi)
 
-    # Per-finger mean CEM clearance clamped to [12, 28] mm so swing reward aligns with CEM physics.
-    mean_h_m = np.clip(peak_h_mm.mean(axis=0) / 1000.0, 0.012, 0.028)
+    # Per-finger CEM clearance clamped to [6, 28] mm (avoids over-clamping low-swing Crab directions).
+    mean_h_m = np.clip(peak_h_mm.mean(axis=0) / 1000.0, 0.006, 0.028)
     swing_heights = tuple(round(float(x), 4) for x in mean_h_m)
-    return ranges, swing_heights
+
+    dir_to_idx = {d: i for i, d in enumerate(dirs)}
+    dir_target_heights: tuple[tuple[float, ...], ...] | None = None
+    dir_phase_offsets: tuple[tuple[float, ...], ...] | None = None
+    if all(d in dir_to_idx for d in GAIT_DIRECTIONS):
+        h_rows: list[tuple[float, ...]] = []
+        po_rows: list[tuple[float, ...]] = []
+        for d in GAIT_DIRECTIONS:
+            idx = dir_to_idx[d]
+            row_h = np.clip(peak_h_mm[idx] / 1000.0, 0.006, 0.028)
+            h_rows.append(tuple(round(float(x), 4) for x in row_h))
+            if thetas is not None and thetas.shape[1] >= 20:
+                po_rows.append(
+                    tuple(
+                        round((float(base_po) + float(d_po)) % 1.0, 5)
+                        for base_po, d_po in zip(profile.wave_offsets, thetas[idx, 15:20], strict=True)
+                    )
+                )
+            else:
+                po_rows.append(profile.wave_offsets)
+        dir_target_heights = tuple(h_rows)
+        dir_phase_offsets = tuple(po_rows)
+
+    return ranges, swing_heights, dir_phase_offsets, dir_target_heights
 
 
 def _make_omni_command_cfg(
     cem_ranges: dict[str, tuple[float, float]],
+    tuning: LocomotionTuningCfg,
     *,
     play: bool,
 ) -> AxisAlignedVelocityCommandCfg:
@@ -273,22 +326,24 @@ def _make_omni_command_cfg(
     max_y = max(fwd_r[1], bwd_r[1])
     max_w = max(tpos_r[1], tneg_r[1])
 
+    stage0 = tuning.omni_command_stages[0]
+    train_resample = stage0.resampling_time_range if stage0.resampling_time_range is not None else (7.0, 11.0)
+
     return AxisAlignedVelocityCommandCfg(
         entity_name="robot",
-        resampling_time_range=(5.0, 9.0) if play else (7.0, 11.0),
+        resampling_time_range=(5.0, 9.0) if play else train_resample,
         rel_standing_envs=0.0,
         rel_heading_envs=0.0,
         rel_forward_envs=0.0,
         heading_command=False,
         debug_vis=True,
-        forward_prob=0.15 if play else 0.25,
-        backward_prob=0.13 if play else 0.15,
-        crab_pos_prob=0.15 if play else 0.175,
-        crab_neg_prob=0.15 if play else 0.175,
-        turn_pos_prob=0.09 if play else 0.10,
-        turn_neg_prob=0.09 if play else 0.10,
-        curve_prob=0.0,
-        omni_prob=0.14 if play else 0.0,
+        forward_prob=0.15 if play else stage0.forward_prob,
+        backward_prob=0.13 if play else stage0.backward_prob,
+        crab_pos_prob=0.15 if play else stage0.crab_pos_prob,
+        crab_neg_prob=0.15 if play else stage0.crab_neg_prob,
+        turn_pos_prob=0.09 if play else stage0.turn_pos_prob,
+        turn_neg_prob=0.09 if play else stage0.turn_neg_prob,
+        omni_prob=0.14 if play else stage0.omni_prob,
         forward_speed_range=fwd_r,
         backward_speed_range=bwd_r,
         crab_pos_speed_range=cpos_r,
@@ -297,7 +352,7 @@ def _make_omni_command_cfg(
         turn_neg_speed_range=tneg_r,
         omni_lin_x_range=(-max_x * 0.85, max_x * 0.85),
         omni_lin_y_range=(-max_y * 0.85, max_y * 0.85),
-        omni_yaw_range=(-0.45, 0.45),
+        omni_yaw_range=(-round(max_w * 0.75, 3), round(max_w * 0.75, 3)),
         ranges=AxisAlignedVelocityCommandCfg.Ranges(
             lin_vel_x=(-cneg_r[1], cpos_r[1]),
             lin_vel_y=(-bwd_r[1], fwd_r[1]),
@@ -313,7 +368,9 @@ def build_locomotion_env_cfg(
     play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
     """Assemble an omnidirectional 5-finger locomotion env config from `profile` and `tuning`."""
-    cem_ranges, cem_swing_heights = _load_cem_calibration(profile)
+    cem_ranges, cem_swing_heights, dir_phase_offsets, dir_target_heights = _load_cem_calibration(
+        profile
+    )
     swing_target: float | tuple[float, ...] = (
         cem_swing_heights if cem_swing_heights is not None else profile.lift_height
     )
@@ -323,7 +380,7 @@ def build_locomotion_env_cfg(
         robot_cfg=make_thingdroid_robot_cfg(
             collision=FIVE_FINGER_COLLISION,
             play=play,
-            init_state=profile.home_frame,
+            init_state=copy.deepcopy(profile.home_frame),
         ),
         action_scale=0.5,
         episode_length_s=20.0,
@@ -331,9 +388,9 @@ def build_locomotion_env_cfg(
         play=play,
     )
 
-    cfg.commands["twist"] = _make_omni_command_cfg(cem_ranges, play=play)
+    cfg.commands["twist"] = _make_omni_command_cfg(cem_ranges, tuning, play=play)
 
-    # +5 dims appended after the 66D proprioceptive prefix -> 71D Actor / 104D Critic
+    # +5 dims appended after the 66D proprioceptive prefix -> 71D Actor / 114D Critic (+10D EMA state)
     # Keeps `profile.gait_freq` (1.2 Hz) to match `thingdroid_runtime` `GAIT_FREQ_HZ` contract.
     for group in ("actor", "critic"):
         cfg.observations[group].terms["command"] = ObservationTermCfg(
@@ -344,6 +401,9 @@ def build_locomotion_env_cfg(
             func=gait_phase_obs,
             params={"command_name": "twist", "frequency": profile.gait_freq},
         )
+    cfg.observations["critic"].terms["ema_reward_state"] = ObservationTermCfg(
+        func=ema_reward_state_obs,
+    )
 
     cfg.rewards.update(
         {
@@ -386,11 +446,11 @@ def build_locomotion_env_cfg(
             ),
             "action_rate_l2": RewardTermCfg(
                 func=mdp.action_rate_l2,
-                weight=tuning.action_rate_l2_weight,
+                weight=_initial_stage_weight(tuning.action_rate_stages),
             ),
             "action_acc_l2": RewardTermCfg(
                 func=action_acc_l2,
-                weight=tuning.action_acc_l2_weight,
+                weight=_initial_stage_weight(tuning.action_acc_stages),
             ),
             # --- 2. 2-scale EMA velocity tracking (eliminates intra-cycle oscillation tax) ---
             "track_linear_velocity": RewardTermCfg(
@@ -402,7 +462,7 @@ def build_locomotion_env_cfg(
                     "std": 0.035,
                     "stand_std": 0.10,
                     "tau_s": 0.4,
-                    "min_style_scale": 0.4,
+                    "min_style_scale": 0.6,
                     "imitation_std": 0.28,
                     "frequency": profile.gait_freq,
                     "asset_cfg": SceneEntityCfg("robot", joint_names=(ALL_JOINTS_PATTERN,)),
@@ -422,7 +482,7 @@ def build_locomotion_env_cfg(
             # --- 3. Moving-only imitation & EMA DC-drift suppression ---
             "ref_gait_tracking": RewardTermCfg(
                 func=ref_gait_tracking,
-                weight=tuning.ref_gait_tracking_weight,
+                weight=_initial_stage_weight(tuning.ref_gait_decay_stages),
                 params={
                     "profile": profile,
                     "command_name": "twist",
@@ -437,7 +497,7 @@ def build_locomotion_env_cfg(
             ),
             "ref_thumb_tracking": RewardTermCfg(
                 func=ref_gait_tracking,
-                weight=tuning.ref_thumb_tracking_weight,
+                weight=_initial_stage_weight(tuning.ref_thumb_decay_stages),
                 params={
                     "profile": profile,
                     "command_name": "twist",
@@ -459,6 +519,8 @@ def build_locomotion_env_cfg(
                     "duty_factor": profile.wave_duty,
                     "phase_offsets": profile.wave_offsets,
                     "target_height": swing_target,
+                    "dir_phase_offsets": dir_phase_offsets,
+                    "dir_target_heights": dir_target_heights,
                     "tip_radius": FINGER_TIP_RADIUS_M,
                     "std": 0.010,
                     "asset_cfg": SceneEntityCfg("robot", site_names=FINGER_TIP_SITES),
@@ -466,22 +528,22 @@ def build_locomotion_env_cfg(
             ),
             "vel_progress": RewardTermCfg(
                 func=vel_progress,
-                weight=tuning.vel_progress_weight,
+                weight=_initial_stage_weight(tuning.vel_progress_decay_stages),
                 params={"command_name": "twist", "asset_cfg": SceneEntityCfg("robot")},
             ),
             "ema_yaw_drift": RewardTermCfg(
                 func=ema_yaw_drift_penalty,
-                weight=tuning.ema_yaw_drift_weight,
+                weight=_initial_stage_weight(tuning.ema_yaw_drift_stages),
                 params={"command_name": "twist", "tau_s": 0.8, "asset_cfg": SceneEntityCfg("robot")},
             ),
             "ema_ortho_vel": RewardTermCfg(
                 func=ema_ortho_vel_penalty,
-                weight=tuning.ema_ortho_vel_weight,
+                weight=_initial_stage_weight(tuning.ema_ortho_vel_stages),
                 params={"command_name": "twist", "tau_s": 0.8, "asset_cfg": SceneEntityCfg("robot")},
             ),
             "ema_foot_propulsion": RewardTermCfg(
                 func=ema_foot_propulsion_penalty,
-                weight=tuning.ema_foot_propulsion_weight,
+                weight=_initial_stage_weight(tuning.ema_foot_propulsion_stages),
                 params={
                     "sensor_name": "feet_ground_contact",
                     "command_name": "twist",
@@ -495,6 +557,10 @@ def build_locomotion_env_cfg(
                 weight=tuning.stillness_weight,
                 params={
                     "command_name": "twist",
+                    "tau_s": 0.4,
+                    "lin_cmd_thresh": 0.02,
+                    "lin_vel_thresh": 0.02,
+                    "ang_cmd_thresh": 0.15,
                     "ang_vel_thresh": 0.15,
                     "asset_cfg": SceneEntityCfg("robot"),
                 },
@@ -545,8 +611,12 @@ def build_locomotion_env_cfg(
             ),
             "standing_joint_stillness": RewardTermCfg(
                 func=standing_joint_stillness,
-                weight=tuning.standing_joint_stillness_weight,
-                params={"command_name": "twist", "std": 0.15, "asset_cfg": SceneEntityCfg("robot")},
+                weight=_initial_stage_weight(tuning.standing_joint_stillness_stages),
+                params={
+                    "command_name": "twist",
+                    "std": 0.15,
+                    "asset_cfg": SceneEntityCfg("robot", joint_names=(ALL_JOINTS_PATTERN,)),
+                },
             ),
         }
     )
@@ -591,8 +661,12 @@ def build_locomotion_env_cfg(
         )
 
     cfg.terminations["fell_over"] = TerminationTermCfg(
-        func=mdp.bad_orientation,
-        params={"limit_angle": math.radians(60.0)},
+        func=relative_bad_orientation,
+        params={
+            "home_rot_wxyz": tuple(float(x) for x in profile.home_frame.rot),
+            "limit_angle": math.radians(45.0),
+            "asset_cfg": SceneEntityCfg("robot"),
+        },
     )
     cfg.terminations["min_height"] = TerminationTermCfg(
         func=min_base_height,
@@ -600,11 +674,13 @@ def build_locomotion_env_cfg(
     )
 
     if not play:
+        ramp_steps = 100 * NUM_STEPS_PER_ENV
         cfg.curriculum["action_rate_weight"] = CurriculumTermCfg(
             func=reward_weight,
             params={
                 "reward_name": "action_rate_l2",
                 "weight_stages": tuning.action_rate_stages,
+                "ramp_steps": ramp_steps,
             },
         )
         cfg.curriculum["action_acc_weight"] = CurriculumTermCfg(
@@ -612,6 +688,7 @@ def build_locomotion_env_cfg(
             params={
                 "reward_name": "action_acc_l2",
                 "weight_stages": tuning.action_acc_stages,
+                "ramp_steps": ramp_steps,
             },
         )
         cfg.curriculum["ref_gait_decay"] = CurriculumTermCfg(
@@ -619,6 +696,7 @@ def build_locomotion_env_cfg(
             params={
                 "reward_name": "ref_gait_tracking",
                 "weight_stages": tuning.ref_gait_decay_stages,
+                "ramp_steps": ramp_steps,
             },
         )
         cfg.curriculum["ref_thumb_decay"] = CurriculumTermCfg(
@@ -626,6 +704,7 @@ def build_locomotion_env_cfg(
             params={
                 "reward_name": "ref_thumb_tracking",
                 "weight_stages": tuning.ref_thumb_decay_stages,
+                "ramp_steps": ramp_steps,
             },
         )
         cfg.curriculum["vel_progress_decay"] = CurriculumTermCfg(
@@ -633,6 +712,7 @@ def build_locomotion_env_cfg(
             params={
                 "reward_name": "vel_progress",
                 "weight_stages": tuning.vel_progress_decay_stages,
+                "ramp_steps": ramp_steps,
             },
         )
         cfg.curriculum["ema_yaw_drift_ramp"] = CurriculumTermCfg(
@@ -640,6 +720,7 @@ def build_locomotion_env_cfg(
             params={
                 "reward_name": "ema_yaw_drift",
                 "weight_stages": tuning.ema_yaw_drift_stages,
+                "ramp_steps": ramp_steps,
             },
         )
         cfg.curriculum["ema_ortho_vel_ramp"] = CurriculumTermCfg(
@@ -647,6 +728,7 @@ def build_locomotion_env_cfg(
             params={
                 "reward_name": "ema_ortho_vel",
                 "weight_stages": tuning.ema_ortho_vel_stages,
+                "ramp_steps": ramp_steps,
             },
         )
         cfg.curriculum["ema_foot_propulsion_ramp"] = CurriculumTermCfg(
@@ -654,6 +736,7 @@ def build_locomotion_env_cfg(
             params={
                 "reward_name": "ema_foot_propulsion",
                 "weight_stages": tuning.ema_foot_propulsion_stages,
+                "ramp_steps": ramp_steps,
             },
         )
         cfg.curriculum["standing_joint_stillness_ramp"] = CurriculumTermCfg(
@@ -661,6 +744,7 @@ def build_locomotion_env_cfg(
             params={
                 "reward_name": "standing_joint_stillness",
                 "weight_stages": tuning.standing_joint_stillness_stages,
+                "ramp_steps": ramp_steps,
             },
         )
         cfg.curriculum["omni_commands"] = CurriculumTermCfg(

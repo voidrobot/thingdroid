@@ -55,31 +55,32 @@ __all__ = [
 ]
 
 
+_TUNING_BY_PROFILE: dict[str, LocomotionTuningCfg] = {
+    "spider": SPIDER_TUNING,
+    "crab": CRAB_TUNING,
+    "hermit_crab": HERMIT_CRAB_TUNING,
+}
+
+
 def make_locomotion_env_cfg(
     profile: LocomotionProfile | str = HERMIT_CRAB_PROFILE,
     *,
     play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
-    """Dispatch a `LocomotionProfile` to its isolated pattern env config builder."""
+    """Dispatch a `LocomotionProfile` to its tuning contract while preserving custom profile fields."""
     prof = get_locomotion_profile(profile) if isinstance(profile, str) else profile
-    if prof.name == "spider":
-        return make_spider_env_cfg(play=play)
-    if prof.name == "crab":
-        return make_crab_env_cfg(play=play)
-    if prof.name == "hermit_crab":
-        return make_hermit_crab_env_cfg(play=play)
-    raise ValueError(f"Unsupported locomotion profile: {prof.name!r}")
+    tuning = _TUNING_BY_PROFILE.get(prof.name)
+    if tuning is None:
+        raise ValueError(f"Unsupported locomotion profile: {prof.name!r}")
+    return build_locomotion_env_cfg(prof, tuning, play=play)
 
 
 def make_locomotion_rl_cfg(
     profile: LocomotionProfile | str = HERMIT_CRAB_PROFILE,
 ) -> RslRlOnPolicyRunnerCfg:
-    """Dispatch a `LocomotionProfile` to its isolated PPO runner config builder."""
+    """Dispatch a `LocomotionProfile` to its PPO runner config while preserving custom profile fields."""
     prof = get_locomotion_profile(profile) if isinstance(profile, str) else profile
-    if prof.name == "spider":
-        return make_spider_rl_cfg()
-    if prof.name == "crab":
-        return make_crab_rl_cfg()
-    if prof.name == "hermit_crab":
-        return make_hermit_crab_rl_cfg()
-    raise ValueError(f"Unsupported locomotion profile: {prof.name!r}")
+    tuning = _TUNING_BY_PROFILE.get(prof.name)
+    if tuning is None:
+        raise ValueError(f"Unsupported locomotion profile: {prof.name!r}")
+    return build_locomotion_rl_cfg(prof, tuning)

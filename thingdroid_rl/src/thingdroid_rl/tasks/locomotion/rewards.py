@@ -8,7 +8,7 @@ import torch
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactSensor
-from mjlab.utils.lab_api.math import quat_apply
+from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse, yaw_quat
 
 from thingdroid_rl.robot import ALL_JOINTS_PATTERN, NON_TIP_BODY_PATTERN
 from thingdroid_rl.tasks.locomotion.gait_clock import gait_phase, is_moving_cmd
@@ -28,7 +28,7 @@ _DEFAULT_JOINTS_CFG = SceneEntityCfg("robot", joint_names=(ALL_JOINTS_PATTERN,))
 _DEFAULT_NON_TIP_CFG = SceneEntityCfg("robot", body_names=(NON_TIP_BODY_PATTERN,))
 
 _REF_TORCH_CACHE: dict[
-    tuple[str, str, bool, float, float, float],
+    tuple[str, str, bool, int, float, float, float, float],
     tuple[dict[GaitDirection, torch.Tensor], dict[GaitDirection, float]],
 ] = {}
 
@@ -37,6 +37,28 @@ def _interp_table(
     table: torch.Tensor, i0: torch.Tensor, i1: torch.Tensor, alpha: torch.Tensor
 ) -> torch.Tensor:
     return (1.0 - alpha) * table[i0] + alpha * table[i1]
+
+
+def _yaw_horizontal_lin_vel(asset) -> torch.Tensor:
+    """Root linear velocity in the yaw-aligned horizontal frame (removes pitch/roll skew)."""
+    return quat_apply_inverse(yaw_quat(asset.data.root_link_quat_w), asset.data.root_link_lin_vel_w)
+
+
+def ema_reward_state_obs(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """10D privileged Critic observation exposing the 5 EMA reward buffers (non-Markovian fix).
+
+    Layout: `[ema_lin_vel(2), ema_wz(1), ema_yaw_drift(1), ema_ortho_vel(1), ema_foot_prop(5)]`.
+    Returns zeros during `ObservationManager.__init__` before `RewardManager` is instantiated.
+    """
+    rm = getattr(env, "reward_manager", None)
+    if rm is None:
+        return torch.zeros((env.num_envs, 10), device=env.device, dtype=torch.float32)
+    lin_vel = rm.get_term_cfg("track_linear_velocity").func._ema_vel  # noqa: SLF001
+    ang_vel = rm.get_term_cfg("track_angular_velocity").func._ema_wz.unsqueeze(-1)  # noqa: SLF001
+    yaw_drift = rm.get_term_cfg("ema_yaw_drift").func._ema.unsqueeze(-1)  # noqa: SLF001
+    ortho_vel = rm.get_term_cfg("ema_ortho_vel").func._ema.unsqueeze(-1)  # noqa: SLF001
+    foot_prop = rm.get_term_cfg("ema_foot_propulsion").func._ema  # noqa: SLF001
+    return torch.cat((lin_vel, ang_vel, yaw_drift, ortho_vel, foot_prop), dim=-1)
 
 
 def _get_ref_torch_tables(
@@ -49,7 +71,18 @@ def _get_ref_torch_tables(
     use_cem: bool = True,
 ) -> tuple[dict[GaitDirection, torch.Tensor], dict[GaitDirection, float]]:
     has_cem = use_cem and profile.references_npz.is_file()
-    key = (profile.name, str(device), has_cem, stride, yaw_stride_rad, lift_height)
+    mtime_ns = profile.references_npz.stat().st_mtime_ns if has_cem else 0
+    norm_dev = str(torch.device(device))
+    key = (
+        profile.name,
+        norm_dev,
+        has_cem,
+        mtime_ns,
+        profile.wave_duty,
+        stride,
+        yaw_stride_rad,
+        lift_height,
+    )
     cached = _REF_TORCH_CACHE.get(key)
     if cached is None:
         tables: dict[GaitDirection, torch.Tensor] = {}
@@ -90,7 +123,6 @@ def ref_gait_tracking(
     ref_wz_scale: float = 0.40,
     lin_cmd_thresh: float = 0.02,
     ang_cmd_thresh: float = 0.15,
-    curve_fwd_blend: float = 0.6,
     moving_only: bool = False,
     asset_cfg: SceneEntityCfg = _DEFAULT_JOINTS_CFG,
 ) -> torch.Tensor:
@@ -193,7 +225,7 @@ class imitation_gated_linear_velocity:
         asset = env.scene[asset_cfg.name]
         cmd = env.command_manager.get_command(command_name)
         assert cmd is not None
-        actual_xy = asset.data.root_link_lin_vel_b[:, :2]
+        actual_xy = _yaw_horizontal_lin_vel(asset)[:, :2]
 
         cmd_changed = torch.any(torch.abs(cmd - self._prev_cmd) > 1e-4, dim=1)
         self._ema_vel = torch.where(cmd_changed.unsqueeze(-1), actual_xy, self._ema_vel)
@@ -208,7 +240,7 @@ class imitation_gated_linear_velocity:
         vel_rew_move = torch.exp(-err_move / (std * std))
 
         err_stand = torch.sum(torch.square(actual_xy), dim=1) + torch.square(
-            asset.data.root_link_lin_vel_b[:, 2]
+            asset.data.root_link_lin_vel_w[:, 2]
         )
         vel_rew_stand = torch.exp(-err_stand / (stand_std * stand_std))
 
@@ -252,7 +284,7 @@ class ema_track_angular_velocity:
         asset = env.scene[asset_cfg.name]
         cmd = env.command_manager.get_command(command_name)
         assert cmd is not None
-        wz = asset.data.root_link_ang_vel_b[:, 2]
+        wz = asset.data.root_link_ang_vel_w[:, 2]
 
         cmd_changed = torch.any(torch.abs(cmd - self._prev_cmd) > 1e-4, dim=1)
         self._ema_wz = torch.where(cmd_changed, wz, self._ema_wz)
@@ -273,12 +305,15 @@ class ema_yaw_drift_penalty:
     def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv) -> None:
         del cfg
         self._ema = torch.zeros(env.num_envs, device=env.device, dtype=torch.float32)
+        self._prev_cmd = torch.zeros((env.num_envs, 3), device=env.device, dtype=torch.float32)
 
     def reset(self, env_ids: torch.Tensor | None = None) -> None:
         if env_ids is None:
             self._ema.zero_()
+            self._prev_cmd.zero_()
         else:
             self._ema[env_ids] = 0.0
+            self._prev_cmd[env_ids] = 0.0
 
     def __call__(
         self,
@@ -292,11 +327,14 @@ class ema_yaw_drift_penalty:
         asset = env.scene[asset_cfg.name]
         cmd = env.command_manager.get_command(command_name)
         assert cmd is not None
+        cmd_changed = torch.any(torch.abs(cmd - self._prev_cmd) > 1e-4, dim=1)
+        self._ema = torch.where(cmd_changed, torch.zeros_like(self._ema), self._ema)
+        self._prev_cmd.copy_(cmd)
         active = (torch.norm(cmd[:, :2], dim=1) > lin_cmd_thresh) & (
             torch.abs(cmd[:, 2]) < ang_cmd_thresh
         )
         alpha = min(1.0, float(env.step_dt) / max(tau_s, 1e-3))
-        wz = asset.data.root_link_ang_vel_b[:, 2]
+        wz = asset.data.root_link_ang_vel_w[:, 2]
         self._ema = torch.where(
             active,
             (1.0 - alpha) * self._ema + alpha * wz,
@@ -339,7 +377,7 @@ class ema_ortho_vel_penalty:
         cmd_speed = torch.norm(cmd_xy, dim=1)
         active = cmd_speed > cmd_thresh
         cmd_dir = cmd_xy / torch.clamp(cmd_speed.unsqueeze(-1), min=1e-6)
-        vel_xy = asset.data.root_link_lin_vel_b[:, :2]
+        vel_xy = _yaw_horizontal_lin_vel(asset)[:, :2]
         # Signed orthogonal component: (-dir_y) * vx + dir_x * vy
         v_perp = -cmd_dir[:, 1] * vel_xy[:, 0] + cmd_dir[:, 0] * vel_xy[:, 1]
         alpha = min(1.0, float(env.step_dt) / max(tau_s, 1e-3))
@@ -376,6 +414,7 @@ class ema_foot_propulsion_penalty:
         command_name: str = "twist",
         tau_s: float = 0.8,
         f_prop_min: float = 0.12,
+        ref_speed: float = 0.08,
         cmd_thresh: float = 0.02,
         asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
     ) -> torch.Tensor:
@@ -390,7 +429,8 @@ class ema_foot_propulsion_penalty:
         )
         self._prev_cmd.copy_(cmd)
         cmd_xy = cmd[:, :2]
-        active = torch.norm(cmd_xy, dim=1) > cmd_thresh
+        cmd_speed = torch.norm(cmd_xy, dim=1)
+        active = cmd_speed > cmd_thresh
 
         # sensor.data.force is foot-on-terrain in world frame -> ground-on-foot is -force.
         f_w = (
@@ -399,18 +439,23 @@ class ema_foot_propulsion_penalty:
         )
         cmd_vec_b = torch.zeros((env.num_envs, 3), device=env.device, dtype=torch.float32)
         cmd_vec_b[:, :2] = cmd_xy
-        cmd_dir_w = quat_apply(asset.data.root_link_quat_w, cmd_vec_b)[:, :2]
+        cmd_dir_w = quat_apply(yaw_quat(asset.data.root_link_quat_w), cmd_vec_b)[:, :2]
         cmd_dir_w = cmd_dir_w / torch.clamp(torch.norm(cmd_dir_w, dim=-1, keepdim=True), min=1e-6)
         f_prop_pos = torch.clamp((f_w[:, :, :2] * cmd_dir_w.unsqueeze(1)).sum(dim=-1), min=0.0)
 
         alpha = min(1.0, float(env.step_dt) / max(tau_s, 1e-3))
+        speed_scale = torch.clamp(cmd_speed / max(ref_speed, 1e-3), min=0.25, max=1.0).unsqueeze(-1)
+        f_min_eff = f_prop_min * speed_scale
         self._ema = torch.where(
             active.unsqueeze(-1),
             (1.0 - alpha) * self._ema + alpha * f_prop_pos,
-            torch.full_like(self._ema, f_prop_min),
+            f_min_eff.expand_as(self._ema),
         )
-        deficit = torch.clamp(f_prop_min - self._ema, min=0.0) / max(f_prop_min, 1e-3)
-        return torch.mean(deficit, dim=1) * active.float()
+        deficit = torch.clamp(f_min_eff - self._ema, min=0.0) / torch.clamp(f_min_eff, min=1e-3)
+        # Attenuate linear-propulsion floor during combined omni turning so yaw torque is not penalized.
+        yaw_excess = torch.clamp(torch.abs(cmd[:, 2]) - 0.15, min=0.0)
+        yaw_atten = torch.exp(-torch.square(yaw_excess / 0.25))
+        return torch.mean(deficit, dim=1) * active.float() * yaw_atten
 
 
 class action_acc_l2:
@@ -456,52 +501,72 @@ def vel_progress(
     cmd_speed = torch.norm(cmd_xy, dim=1)
     active = cmd_speed > cmd_thresh
     cmd_dir = cmd_xy / torch.clamp(cmd_speed.unsqueeze(-1), min=1e-6)
-    vel_xy = asset.data.root_link_lin_vel_b[:, :2]
+    vel_xy = _yaw_horizontal_lin_vel(asset)[:, :2]
     proj = torch.sum(vel_xy * cmd_dir, dim=1)
     progress = torch.minimum(torch.clamp(proj, min=min_proj), cmd_speed)
     return torch.where(active, progress, torch.zeros_like(progress))
 
 
-def ang_progress(
-    env: ManagerBasedRlEnv,
-    command_name: str = "twist",
-    cmd_thresh: float = 0.15,
-    min_proj: float = -0.5,
-    asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
-) -> torch.Tensor:
-    """Dense angular progress reward along the commanded yaw direction (capped at `|cmd_wz|`)."""
-    asset = env.scene[asset_cfg.name]
-    cmd = env.command_manager.get_command(command_name)
-    assert cmd is not None
-    cmd_wz = cmd[:, 2]
-    cmd_mag = torch.abs(cmd_wz)
-    active = cmd_mag > cmd_thresh
-    wz = asset.data.root_link_ang_vel_b[:, 2]
-    proj = wz * torch.sign(cmd_wz)
-    progress = torch.minimum(torch.clamp(proj, min=min_proj), cmd_mag)
-    return torch.where(active, progress, torch.zeros_like(progress))
+class stillness_penalty:
+    """Smooth signed-vector EMA anti-freeze penalty in `[0, 1]` when commanded to move while frozen.
 
+    Averages signed `(vx, vy)` and `wz` *before* taking norms so in-place vibration cancels to ~0
+    and cannot bypass the anti-freeze penalty, while genuine wave-gait locomotion passes cleanly.
+    """
 
-def stillness_penalty(
-    env: ManagerBasedRlEnv,
-    command_name: str = "twist",
-    lin_cmd_thresh: float = 0.03,
-    lin_vel_thresh: float = 0.02,
-    ang_cmd_thresh: float = 0.20,
-    ang_vel_thresh: float = 0.08,
-    asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
-) -> torch.Tensor:
-    """Return 1.0 when commanded to move/turn while staying nearly frozen."""
-    asset = env.scene[asset_cfg.name]
-    cmd = env.command_manager.get_command(command_name)
-    assert cmd is not None
-    lin_cmd = torch.norm(cmd[:, :2], dim=1)
-    ang_cmd = torch.abs(cmd[:, 2])
-    lin_vel = torch.norm(asset.data.root_link_lin_vel_b[:, :2], dim=1)
-    ang_vel = torch.abs(asset.data.root_link_ang_vel_b[:, 2])
-    still_lin = (lin_cmd > lin_cmd_thresh) & (lin_vel < lin_vel_thresh)
-    still_ang = (ang_cmd > ang_cmd_thresh) & (ang_vel < ang_vel_thresh)
-    return (still_lin | still_ang).float()
+    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv) -> None:
+        del cfg
+        self._ema_vel_xy = torch.zeros((env.num_envs, 2), device=env.device, dtype=torch.float32)
+        self._ema_wz = torch.zeros(env.num_envs, device=env.device, dtype=torch.float32)
+        self._prev_cmd = torch.zeros((env.num_envs, 3), device=env.device, dtype=torch.float32)
+
+    def reset(self, env_ids: torch.Tensor | None = None) -> None:
+        if env_ids is None:
+            self._ema_vel_xy.zero_()
+            self._ema_wz.zero_()
+            self._prev_cmd.zero_()
+        else:
+            self._ema_vel_xy[env_ids] = 0.0
+            self._ema_wz[env_ids] = 0.0
+            self._prev_cmd[env_ids] = 0.0
+
+    def __call__(
+        self,
+        env: ManagerBasedRlEnv,
+        command_name: str = "twist",
+        tau_s: float = 0.4,
+        lin_cmd_thresh: float = 0.02,
+        lin_vel_thresh: float = 0.02,
+        ang_cmd_thresh: float = 0.15,
+        ang_vel_thresh: float = 0.15,
+        asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
+    ) -> torch.Tensor:
+        asset = env.scene[asset_cfg.name]
+        cmd = env.command_manager.get_command(command_name)
+        assert cmd is not None
+        vel_xy = _yaw_horizontal_lin_vel(asset)[:, :2]
+        wz = asset.data.root_link_ang_vel_w[:, 2]
+
+        cmd_changed = torch.any(torch.abs(cmd - self._prev_cmd) > 1e-4, dim=1)
+        self._ema_vel_xy = torch.where(cmd_changed.unsqueeze(-1), vel_xy, self._ema_vel_xy)
+        self._ema_wz = torch.where(cmd_changed, wz, self._ema_wz)
+        self._prev_cmd.copy_(cmd)
+
+        alpha = min(1.0, float(env.step_dt) / max(tau_s, 1e-3))
+        self._ema_vel_xy = (1.0 - alpha) * self._ema_vel_xy + alpha * vel_xy
+        self._ema_wz = (1.0 - alpha) * self._ema_wz + alpha * wz
+
+        ema_lin_speed = torch.norm(self._ema_vel_xy, dim=1)
+        ema_ang_speed = torch.abs(self._ema_wz)
+        lin_cmd = torch.norm(cmd[:, :2], dim=1)
+        ang_cmd = torch.abs(cmd[:, 2])
+        lin_def = torch.clamp(1.0 - ema_lin_speed / max(lin_vel_thresh, 1e-4), 0.0, 1.0) * (
+            lin_cmd > lin_cmd_thresh
+        ).float()
+        ang_def = torch.clamp(1.0 - ema_ang_speed / max(ang_vel_thresh, 1e-4), 0.0, 1.0) * (
+            ang_cmd > ang_cmd_thresh
+        ).float()
+        return torch.maximum(lin_def, ang_def)
 
 
 def base_height_l2(
@@ -546,24 +611,6 @@ def non_tip_clearance_penalty(
     return torch.sum(torch.clamp(min_z - z, min=0.0), dim=1)
 
 
-def yaw_drift_penalty(
-    env: ManagerBasedRlEnv,
-    command_name: str = "twist",
-    lin_cmd_thresh: float = 0.02,
-    ang_cmd_thresh: float = 0.05,
-    asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
-) -> torch.Tensor:
-    """Penalize unwanted yaw angular velocity during pure linear translation commands."""
-    asset = env.scene[asset_cfg.name]
-    cmd = env.command_manager.get_command(command_name)
-    assert cmd is not None
-    active = (torch.norm(cmd[:, :2], dim=1) > lin_cmd_thresh) & (
-        torch.abs(cmd[:, 2]) < ang_cmd_thresh
-    )
-    wz = asset.data.root_link_ang_vel_b[:, 2]
-    return torch.square(wz) * active.float()
-
-
 def standing_stillness(
     env: ManagerBasedRlEnv,
     command_name: str = "twist",
@@ -574,7 +621,7 @@ def standing_stillness(
     """Reward zero body linear and angular velocity when commanded to stand still."""
     asset = env.scene[asset_cfg.name]
     is_standing = (~is_moving_cmd(env, command_name=command_name)).float()
-    lin_sq = torch.sum(torch.square(asset.data.root_link_lin_vel_b[:, :2]), dim=1)
+    lin_sq = torch.sum(torch.square(_yaw_horizontal_lin_vel(asset)[:, :2]), dim=1)
     ang_sq = torch.sum(torch.square(asset.data.root_link_ang_vel_b), dim=1)
     return is_standing * torch.exp(-lin_sq / (lin_std * lin_std) - ang_sq / (ang_std * ang_std))
 
@@ -612,31 +659,11 @@ def standing_joint_stillness(
     env: ManagerBasedRlEnv,
     command_name: str = "twist",
     std: float = 0.15,
-    asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
+    asset_cfg: SceneEntityCfg = _DEFAULT_JOINTS_CFG,
 ) -> torch.Tensor:
     """Bounded positive Gaussian reward for near-zero joint velocity exclusively when standing."""
     asset = env.scene[asset_cfg.name]
     is_standing = (~is_moving_cmd(env, command_name=command_name)).float()
-    dq_mse = torch.mean(torch.square(asset.data.joint_vel), dim=1)
+    jids = asset_cfg.joint_ids
+    dq_mse = torch.mean(torch.square(asset.data.joint_vel[:, jids]), dim=1)
     return is_standing * torch.exp(-dq_mse / (std * std))
-
-
-def standing_joint_vel_l2(
-    env: ManagerBasedRlEnv,
-    command_name: str = "twist",
-    asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
-) -> torch.Tensor:
-    """Penalize squared joint velocities only when commanded to stand still."""
-    asset = env.scene[asset_cfg.name]
-    is_standing = (~is_moving_cmd(env, command_name=command_name)).float()
-    return torch.sum(torch.square(asset.data.joint_vel), dim=1) * is_standing
-
-
-def standing_action_rate_l2(
-    env: ManagerBasedRlEnv,
-    command_name: str = "twist",
-) -> torch.Tensor:
-    """Penalize squared action deltas only when commanded to stand still."""
-    is_standing = (~is_moving_cmd(env, command_name=command_name)).float()
-    diff = env.action_manager.action - env.action_manager.prev_action
-    return torch.sum(torch.square(diff), dim=1) * is_standing

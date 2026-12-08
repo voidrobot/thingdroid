@@ -1,7 +1,8 @@
-"""Axis-aligned & differential-drive velocity command sampler for 5-finger locomotion."""
+"""Axis-aligned & omnidirectional velocity command sampler for 5-finger locomotion."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -16,20 +17,12 @@ def _sample_uniform(n: int, lo: float, hi: float, device: str | torch.device) ->
     return torch.empty(n, device=device).uniform_(lo, hi)
 
 
-def _sample_random_sign(n: int, device: str | torch.device) -> torch.Tensor:
-    return torch.where(
-        torch.rand(n, device=device) < 0.5,
-        torch.ones(n, device=device),
-        -torch.ones(n, device=device),
-    )
-
-
 class AxisAlignedVelocityCommand(UniformVelocityCommand):
     """Table-driven velocity command sampler on `root_body` (BNO055 IMU frame).
 
     Frame convention: `+X` pinky, `+Y` middle/forward, `+Z` up.
     Modes: forward (`+Y`), backward (`-Y`), crab (`+X`/`-X`), turn (`+Z`/`-Z`),
-    differential-drive curve (`+Y` + `+/-Z`), and standing (`[0, 0, 0]`).
+    omnidirectional (`(vx, vy, wz)`), and standing (`[0, 0, 0]`).
     """
 
     cfg: AxisAlignedVelocityCommandCfg
@@ -56,8 +49,8 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
             (self.cfg.turn_neg_prob, 2, -1.0, self.cfg.turn_neg_speed_range),
         )
 
-        # Build categorical probability vector: 6 single-axis + curve + omni + standing
-        probs_list = [m[0] for m in single_axis_modes] + [self.cfg.curve_prob, self.cfg.omni_prob]
+        # Build categorical probability vector: 6 single-axis + omni + standing
+        probs_list = [m[0] for m in single_axis_modes] + [self.cfg.omni_prob]
         stand_prob = max(0.0, 1.0 - sum(probs_list))
         probs = torch.tensor(probs_list + [stand_prob], device=dev, dtype=torch.float32)
         mode_idx = torch.multinomial(probs, num_samples=n, replacement=True)
@@ -68,27 +61,23 @@ class AxisAlignedVelocityCommand(UniformVelocityCommand):
                 ids = env_ids[mask]
                 self.vel_command_b[ids, axis] = sign * _sample_uniform(len(ids), lo, hi, dev)
 
-        curve_idx = len(single_axis_modes)
-        curve_mask = mode_idx == curve_idx
-        if curve_mask.any():
-            ids = env_ids[curve_mask]
-            v_lo, v_hi = self.cfg.curve_speed_range
-            w_lo, w_hi = self.cfg.curve_yaw_range
-            self.vel_command_b[ids, 1] = _sample_uniform(len(ids), v_lo, v_hi, dev)
-            self.vel_command_b[ids, 2] = _sample_random_sign(len(ids), dev) * _sample_uniform(
-                len(ids), w_lo, w_hi, dev
-            )
-
-        omni_idx = curve_idx + 1
+        omni_idx = len(single_axis_modes)
         omni_mask = mode_idx == omni_idx
         if omni_mask.any():
             ids = env_ids[omni_mask]
+            m = len(ids)
             vx_lo, vx_hi = self.cfg.omni_lin_x_range
             vy_lo, vy_hi = self.cfg.omni_lin_y_range
             wz_lo, wz_hi = self.cfg.omni_yaw_range
-            self.vel_command_b[ids, 0] = _sample_uniform(len(ids), vx_lo, vx_hi, dev)
-            self.vel_command_b[ids, 1] = _sample_uniform(len(ids), vy_lo, vy_hi, dev)
-            self.vel_command_b[ids, 2] = _sample_uniform(len(ids), wz_lo, wz_hi, dev)
+            # Uniform area sampling inside the inscribed (vx, vy) ellipse to avoid
+            # unachievable sqrt(2) diagonal corners while covering all headings.
+            theta = _sample_uniform(m, 0.0, 2.0 * math.pi, dev)
+            r = torch.sqrt(torch.rand(m, device=dev))
+            cx, rx = 0.5 * (vx_lo + vx_hi), 0.5 * (vx_hi - vx_lo)
+            cy, ry = 0.5 * (vy_lo + vy_hi), 0.5 * (vy_hi - vy_lo)
+            self.vel_command_b[ids, 0] = cx + rx * r * torch.cos(theta)
+            self.vel_command_b[ids, 1] = cy + ry * r * torch.sin(theta)
+            self.vel_command_b[ids, 2] = _sample_uniform(m, wz_lo, wz_hi, dev)
             # Snap sub-threshold omni samples to exact standing so moving/standing gates never conflict.
             dead = (torch.norm(self.vel_command_b[ids, :2], dim=1) <= 0.02) & (
                 torch.abs(self.vel_command_b[ids, 2]) <= 0.15
@@ -115,7 +104,6 @@ class AxisAlignedVelocityCommandCfg(UniformVelocityCommandCfg):
     crab_neg_prob: float = 0.15
     turn_pos_prob: float = 0.09
     turn_neg_prob: float = 0.09
-    curve_prob: float = 0.0
     omni_prob: float = 0.0
     forward_speed_range: tuple[float, float] = (0.05, 0.20)
     backward_speed_range: tuple[float, float] = (0.04, 0.15)
@@ -123,8 +111,6 @@ class AxisAlignedVelocityCommandCfg(UniformVelocityCommandCfg):
     crab_neg_speed_range: tuple[float, float] = (0.04, 0.15)
     turn_pos_speed_range: tuple[float, float] = (0.30, 0.70)
     turn_neg_speed_range: tuple[float, float] = (0.20, 0.50)
-    curve_speed_range: tuple[float, float] = (0.05, 0.14)
-    curve_yaw_range: tuple[float, float] = (0.20, 0.45)
     omni_lin_x_range: tuple[float, float] = (-0.12, 0.12)
     omni_lin_y_range: tuple[float, float] = (-0.12, 0.12)
     omni_yaw_range: tuple[float, float] = (-0.45, 0.45)
@@ -138,7 +124,6 @@ class AxisAlignedVelocityCommandCfg(UniformVelocityCommandCfg):
             self.crab_neg_prob,
             self.turn_pos_prob,
             self.turn_neg_prob,
-            self.curve_prob,
             self.omni_prob,
         )
         if any(p < 0.0 for p in probs):

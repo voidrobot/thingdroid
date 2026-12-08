@@ -53,12 +53,30 @@ def reward_weight(
     env_ids: torch.Tensor,
     reward_name: str,
     weight_stages: Sequence[RewardWeightStage],
+    ramp_steps: int = 0,
 ) -> torch.Tensor:
-    """Step-based reward weight curriculum."""
+    """Step-based reward weight curriculum with optional smooth linear transition window.
+
+    When `ramp_steps > 0`, each stage transition at `stage[i].step` ramps linearly from
+    `stage[i-1].weight` to `stage[i].weight` over `[stage[i].step, stage[i].step + ramp_steps]`,
+    preserving flat plateaus before each stage while eliminating abrupt Critic value cliffs.
+    """
     del env_ids
     term_cfg = env.reward_manager.get_term_cfg(reward_name)
-    _, stage = resolve_stage(env.common_step_counter, weight_stages)
-    term_cfg.weight = float(stage.weight)
+    step = int(env.common_step_counter)
+    idx, stage = resolve_stage(step, weight_stages)
+    if ramp_steps <= 0 or idx == 0:
+        term_cfg.weight = float(stage.weight)
+        return torch.tensor(term_cfg.weight, device=env.device)
+
+    prev = weight_stages[idx - 1]
+    elapsed = step - stage.step
+    if elapsed >= ramp_steps:
+        w = float(stage.weight)
+    else:
+        t = max(0.0, min(1.0, elapsed / float(ramp_steps)))
+        w = (1.0 - t) * float(prev.weight) + t * float(stage.weight)
+    term_cfg.weight = w
     return torch.tensor(term_cfg.weight, device=env.device)
 
 

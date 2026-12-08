@@ -29,6 +29,30 @@ class OmniCommandStage:
     omni_prob: float
     resampling_time_range: tuple[float, float] | None = None
 
+    def __post_init__(self) -> None:
+        if self.step < 0:
+            raise ValueError(f"OmniCommandStage.step must be non-negative: {self.step}")
+        probs = (
+            self.forward_prob,
+            self.backward_prob,
+            self.crab_pos_prob,
+            self.crab_neg_prob,
+            self.turn_pos_prob,
+            self.turn_neg_prob,
+            self.omni_prob,
+        )
+        if any(p < 0.0 for p in probs):
+            raise ValueError(f"OmniCommandStage probabilities must be non-negative: {probs}")
+        if sum(probs) > 1.0 + 1e-6:
+            raise ValueError(f"OmniCommandStage probability sum exceeds 1.0: {sum(probs):.4f}")
+        if self.resampling_time_range is not None:
+            lo, hi = self.resampling_time_range
+            if lo <= 0.0 or hi < lo:
+                raise ValueError(
+                    f"OmniCommandStage.resampling_time_range must satisfy 0 < lo <= hi: "
+                    f"{self.resampling_time_range}"
+                )
+
 
 def omni_command_curriculum(
     env: ManagerBasedRlEnv,
@@ -49,7 +73,6 @@ def omni_command_curriculum(
     cmd_term.cfg.crab_neg_prob = float(st.crab_neg_prob)
     cmd_term.cfg.turn_pos_prob = float(st.turn_pos_prob)
     cmd_term.cfg.turn_neg_prob = float(st.turn_neg_prob)
-    cmd_term.cfg.curve_prob = 0.0
     cmd_term.cfg.omni_prob = float(st.omni_prob)
     if st.resampling_time_range is not None:
         cmd_term.cfg.resampling_time_range = st.resampling_time_range

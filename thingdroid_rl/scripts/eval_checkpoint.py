@@ -10,6 +10,7 @@ from mjlab.utils.lab_api.math import quat_apply
 from _eval_common import load_eval_session, validate_eval_args
 from thingdroid_rl.robot import FINGER_TIP_RADIUS_M, FINGER_TIP_SITES
 from thingdroid_rl.tasks import HERMIT_CRAB_TASK_ID
+from thingdroid_rl.tasks.locomotion.profiles import get_locomotion_profile
 
 # Commands in root_body == real BNO055 IMU frame (+X=pinky, +Y=middle/forward, +Z=up).
 COMMAND_SETS: dict[str, list[tuple[str, tuple[float, float, float]]]] = {
@@ -40,7 +41,11 @@ def _get_yaw(quat_wxyz: torch.Tensor) -> torch.Tensor:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate a ThingDroid locomotion checkpoint.")
     parser.add_argument("--checkpoint", required=True, help="Path to model_*.pt checkpoint.")
-    parser.add_argument("--task", default=HERMIT_CRAB_TASK_ID, help="Registered mjlab task ID.")
+    parser.add_argument(
+        "--task",
+        default=HERMIT_CRAB_TASK_ID,
+        help="Registered mjlab task ID or profile name (spider/crab/hermit_crab).",
+    )
     parser.add_argument(
         "--target",
         choices=tuple(COMMAND_SETS.keys()),
@@ -51,10 +56,12 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=250, help="Rollout steps at 50 Hz (250 = 5.0 s).")
     args = parser.parse_args()
 
+    profile = get_locomotion_profile(args.task)
+    task_id = profile.task_id
     warmup_steps = min(50, max(0, args.steps - 1))
     ckpt_path = validate_eval_args(args.checkpoint, args.num_envs, args.steps, min_steps=2)
     env, vec_env, policy, device = load_eval_session(
-        args.task,
+        task_id,
         ckpt_path,
         num_envs=args.num_envs,
         episode_length_s=max(20.0, args.steps / 50.0 + 5.0),
@@ -68,7 +75,7 @@ def main() -> None:
         knuckle_ids = [i for i, n in enumerate(robot.body_names) if n.endswith(("_1", "_2", "_3"))]
         tip_site_ids = [robot.site_names.index(n) for n in FINGER_TIP_SITES]
 
-        print(f"\nTask: {args.task} | Checkpoint: {ckpt_path}")
+        print(f"\nTask: {task_id} (profile={profile.name}) | Checkpoint: {ckpt_path}")
         print(
             f"{'Command':<20} | {'vx':>7} {'vy':>7} {'wz':>7} | "
             f"{'disp(m)':>7} {'yaw(rad)':>8} | {'z_min':>6} {'knk_z':>6} {'palm':>5} {'fall':>5} | "
