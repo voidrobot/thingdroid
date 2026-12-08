@@ -29,8 +29,10 @@ def main() -> None:
     parser.add_argument("--checkpoint", required=True, help="Path to model_*.pt checkpoint.")
     parser.add_argument("--num-envs", type=int, default=32)
     parser.add_argument("--steps", type=int, default=300, help="Rollout steps at 50 Hz (300 = 6.0 s).")
+    parser.add_argument("--seed", type=int, default=0, help="Deterministic RNG seed for bucket sampling.")
     args = parser.parse_args()
 
+    torch.manual_seed(args.seed)
     profile = get_recovery_profile(args.task)
     task_id = profile.task_id
     ckpt_path = validate_eval_args(args.checkpoint, args.num_envs, args.steps, min_steps=1)
@@ -51,13 +53,13 @@ def main() -> None:
         step_dt = float(env.step_dt)
         hold_target_steps = max(1, round(0.5 / step_dt))
 
-        print(f"\nTask: {task_id} (profile={profile.name}) | Checkpoint: {ckpt_path}")
+        print(f"\nTask: {task_id} (profile={profile.name}, seed={args.seed}) | Checkpoint: {ckpt_path}")
         print(
-            f"{'Bucket':<16} | {'up%':>6} {'succ%':>6} {'hold%':>6} {'t_succ(s)':>9} | "
+            f"{'Bucket':<16} | {'up%':>6} {'succ%':>6} {'hold%':>6} {'nan%':>6} {'t_succ(s)':>9} | "
             f"{'z_end':>6} {'cos_g':>6} {'q_rms':>6} {'tips':>5} {'palm':>5} | "
             f"{'v_lin':>6} {'v_ang':>6} {'dq_rms':>6} {'dq_max':>6}"
         )
-        print("-" * 127)
+        print("-" * 134)
 
         all_succ: list[float] = []
         try:
@@ -76,12 +78,50 @@ def main() -> None:
                 first_succ_step = torch.full((env.num_envs,), -1, dtype=torch.long, device=device)
                 hold_steps = torch.zeros(env.num_envs, dtype=torch.long, device=device)
                 ever_held = torch.zeros(env.num_envs, dtype=torch.bool, device=device)
+                ever_terminated = torch.zeros(env.num_envs, dtype=torch.bool, device=device)
 
                 for t in range(args.steps):
                     with torch.no_grad():
                         actions = policy(obs_dict)
                     obs_dict, _, dones, _ = vec_env.step(actions)
-                    ok = recovery_success_mask(
+                    ever_terminated |= dones.bool()
+                    alive = ~ever_terminated
+                    ok = (
+                        recovery_success_mask(
+                            env,
+                            palm_sensor_name="palm_ground_contact",
+                            feet_sensor_name="feet_ground_contact",
+                            min_tips=HANDOFF_MIN_TIPS,
+                            target_rot=profile.target_rot,
+                            handoff_root_z_min=profile.handoff_root_z_min,
+                            asset_cfg=asset_cfg,
+                        )
+                        & alive
+                    )
+                    hold_steps = torch.where(
+                        ever_terminated,
+                        torch.zeros_like(hold_steps),
+                        torch.where(ok, hold_steps + 1, torch.zeros_like(hold_steps)),
+                    )
+                    newly_held = (hold_steps >= hold_target_steps) & (~ever_held) & alive
+                    first_succ_step = torch.where(
+                        newly_held, torch.full_like(first_succ_step, t + 1), first_succ_step
+                    )
+                    ever_held |= newly_held
+
+                alive_end = ~ever_terminated
+                final_up = (
+                    recovery_upright_mask(
+                        env,
+                        palm_sensor_name="palm_ground_contact",
+                        target_rot=profile.target_rot,
+                        handoff_root_z_min=profile.handoff_root_z_min,
+                        asset_cfg=asset_cfg,
+                    )
+                    & alive_end
+                )
+                final_ok = (
+                    recovery_success_mask(
                         env,
                         palm_sensor_name="palm_ground_contact",
                         feet_sensor_name="feet_ground_contact",
@@ -90,32 +130,7 @@ def main() -> None:
                         handoff_root_z_min=profile.handoff_root_z_min,
                         asset_cfg=asset_cfg,
                     )
-                    hold_steps = torch.where(
-                        dones.bool(),
-                        torch.zeros_like(hold_steps),
-                        torch.where(ok, hold_steps + 1, torch.zeros_like(hold_steps)),
-                    )
-                    newly_held = (hold_steps >= hold_target_steps) & (~ever_held)
-                    first_succ_step = torch.where(
-                        newly_held, torch.full_like(first_succ_step, t + 1), first_succ_step
-                    )
-                    ever_held |= newly_held
-
-                final_up = recovery_upright_mask(
-                    env,
-                    palm_sensor_name="palm_ground_contact",
-                    target_rot=profile.target_rot,
-                    handoff_root_z_min=profile.handoff_root_z_min,
-                    asset_cfg=asset_cfg,
-                )
-                final_ok = recovery_success_mask(
-                    env,
-                    palm_sensor_name="palm_ground_contact",
-                    feet_sensor_name="feet_ground_contact",
-                    min_tips=HANDOFF_MIN_TIPS,
-                    target_rot=profile.target_rot,
-                    handoff_root_z_min=profile.handoff_root_z_min,
-                    asset_cfg=asset_cfg,
+                    & alive_end
                 )
                 _, cos_sim = orientation_alignment(env, asset_cfg, target_rot=profile.target_rot)
                 z_end = robot.data.root_link_pos_w[:, 2]
@@ -140,6 +155,7 @@ def main() -> None:
                 up_pct = final_up.float().mean().item() * 100.0
                 succ_pct = final_ok.float().mean().item() * 100.0
                 hold_pct = ever_held.float().mean().item() * 100.0
+                nan_pct = ever_terminated.float().mean().item() * 100.0
                 all_succ.append(succ_pct)
                 valid_t = first_succ_step[ever_held]
                 t_str = (
@@ -148,7 +164,7 @@ def main() -> None:
                     else "     N/A"
                 )
                 print(
-                    f"{bucket:<16} | {up_pct:5.1f}% {succ_pct:5.1f}% {hold_pct:5.1f}% {t_str:>9} | "
+                    f"{bucket:<16} | {up_pct:5.1f}% {succ_pct:5.1f}% {hold_pct:5.1f}% {nan_pct:5.1f}% {t_str:>9} | "
                     f"{z_end.mean().item():6.3f} {cos_sim.mean().item():6.3f} {q_rms.mean().item():6.3f} "
                     f"{tips_end.mean().item():5.2f} {palm_end.mean().item():5.2f} | "
                     f"{lin_spd.mean().item():6.3f} {ang_spd.mean().item():6.3f} "
@@ -158,7 +174,7 @@ def main() -> None:
             reset_term.params.clear()
             reset_term.params.update(orig_reset_params)
 
-        print("-" * 127)
+        print("-" * 134)
         print(f"Overall mean final success: {sum(all_succ) / len(all_succ):.1f}%")
     finally:
         env.close()

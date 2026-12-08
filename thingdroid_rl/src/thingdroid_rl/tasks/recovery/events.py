@@ -11,7 +11,7 @@ import torch
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.utils.lab_api.math import quat_mul
 
-from thingdroid_rl.robot import HOME_FRAME
+from thingdroid_rl.tasks.locomotion.constants import HERMIT_CRAB_HOME_FRAME
 from thingdroid_rl.tasks.recovery.constants import RECOVERY_BUCKETS, RecoveryBucket
 
 if TYPE_CHECKING:
@@ -51,15 +51,16 @@ class _TiltBucketSpec:
     z_span: float = 0.020
 
 
-_TILT_BUCKET_SPECS: dict[RecoveryBucket, _TiltBucketSpec] = {
-    RecoveryBucket.PINKY_SIDE: _TiltBucketSpec("pitch", +1.0, 40.0, 25.0, 55.0, 40.0),
-    RecoveryBucket.THUMB_SIDE: _TiltBucketSpec("pitch", -1.0, 40.0, 25.0, 55.0, 45.0),
-    RecoveryBucket.WRIST_BACK: _TiltBucketSpec("roll", +1.0, 35.0, 30.0, 50.0, 45.0),
-    RecoveryBucket.FINGER_NOSE: _TiltBucketSpec("roll", -1.0, 35.0, 30.0, 50.0, 45.0),
+TILT_BUCKET_SPECS: dict[RecoveryBucket, _TiltBucketSpec] = {
+    RecoveryBucket.PINKY_SIDE: _TiltBucketSpec("pitch", +1.0, 40.0, 25.0, 55.0, 40.0, z_base=0.145),
+    RecoveryBucket.THUMB_SIDE: _TiltBucketSpec("pitch", -1.0, 40.0, 25.0, 55.0, 45.0, z_base=0.155),
+    RecoveryBucket.WRIST_BACK: _TiltBucketSpec("roll", +1.0, 35.0, 30.0, 50.0, 45.0, z_base=0.075),
+    RecoveryBucket.FINGER_NOSE: _TiltBucketSpec("roll", -1.0, 35.0, 30.0, 50.0, 45.0, z_base=0.235),
 }
+_TILT_BUCKET_SPECS = TILT_BUCKET_SPECS
 
 
-def _quat_from_euler_xyz(
+def quat_from_euler_xyz(
     roll: torch.Tensor, pitch: torch.Tensor, yaw: torch.Tensor
 ) -> torch.Tensor:
     """Build `(N, 4)` wxyz quaternions from extrinsic XYZ Euler angles (rad)."""
@@ -72,6 +73,9 @@ def _quat_from_euler_xyz(
     qy = torch.stack([cp, zeros, sp, zeros], dim=-1)
     qz = torch.stack([cy, zeros, zeros, sy], dim=-1)
     return quat_mul(qz, quat_mul(qy, qx))
+
+
+_quat_from_euler_xyz = quat_from_euler_xyz
 
 
 def sample_bucket_root_pose(
@@ -91,7 +95,7 @@ def sample_bucket_root_pose(
         lim = math.radians(25.0)
         roll = (torch.rand(n, device=device) * 2.0 - 1.0) * lim
         pitch = (torch.rand(n, device=device) * 2.0 - 1.0) * lim
-        z = 0.065 + torch.rand(n, device=device) * 0.025
+        z = 0.085 + torch.rand(n, device=device) * 0.025
     else:
         spec = _TILT_BUCKET_SPECS[b_enum]
         lo = math.radians(spec.lo_base_deg + spec.lo_scale_deg * tilt_scale)
@@ -117,9 +121,9 @@ def reset_recovery_pose(
     joint_noise_scale: float = 0.5,
     crouch_prob: float = 0.0,
     crouch_depth: float = 0.0,
-    target_rot: tuple[float, float, float, float] = HOME_FRAME.rot,
-    target_z: float = float(HOME_FRAME.pos[2]),
-    asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
+    target_rot: tuple[float, float, float, float] = HERMIT_CRAB_HOME_FRAME.rot,
+    target_z: float = float(HERMIT_CRAB_HOME_FRAME.pos[2]),
+    asset_cfg: SceneEntityCfg | None = None,
 ) -> None:
     """Reset environments to stratified collapsed/tilted fall-recovery buckets."""
     if env_ids is None:
@@ -131,8 +135,11 @@ def reset_recovery_pose(
         raise ValueError(
             f"bucket_probs length ({len(bucket_probs)}) must match RECOVERY_BUCKETS ({len(RECOVERY_BUCKETS)})."
         )
+    if any(p < 0.0 for p in bucket_probs) or sum(bucket_probs) <= 0.0:
+        raise ValueError(f"bucket_probs must be non-negative with positive sum: {bucket_probs}")
 
-    asset = env.scene[asset_cfg.name]
+    entity_name = "robot" if asset_cfg is None else asset_cfg.name
+    asset = env.scene[entity_name]
     probs = torch.tensor(bucket_probs, dtype=torch.float32, device=env.device)
     probs = probs / probs.sum()
     bucket_idx = torch.multinomial(probs, num_samples=n, replacement=True)
@@ -155,7 +162,7 @@ def reset_recovery_pose(
         dpitch = (torch.rand(n_crouch, device=env.device) * 2.0 - 1.0) * tilt_lim
         root_quat[is_crouch] = quat_mul(_quat_from_euler_xyz(droll, dpitch, yaw), q_home_rot)
         z_drop = float(crouch_depth) * (0.025 + torch.rand(n_crouch, device=env.device) * 0.055)
-        root_pos[is_crouch, 2] = torch.clamp(target_z - z_drop, min=0.075, max=target_z)
+        root_pos[is_crouch, 2] += torch.clamp(target_z - z_drop, min=0.075, max=target_z)
 
     for b_i, b_name in enumerate(RECOVERY_BUCKETS):
         mask = (~is_crouch) & (bucket_idx == b_i)
@@ -165,7 +172,7 @@ def reset_recovery_pose(
         pos_b, quat_b = sample_bucket_root_pose(
             b_name, count, env.device, tilt_scale=tilt_scale
         )
-        root_pos[mask, 2] = pos_b[:, 2]
+        root_pos[mask, 2] += pos_b[:, 2]
         root_quat[mask] = quat_b
 
     root_vel = torch.zeros((n, 6), device=env.device)

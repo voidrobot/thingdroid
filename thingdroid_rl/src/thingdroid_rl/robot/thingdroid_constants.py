@@ -21,7 +21,7 @@ if not THINGDROID_RIGHT_XML.exists():
 ROOT_BODY_NAME = "root_body"
 ALL_JOINTS_PATTERN = r"^joint.*"
 FINGER_TIP_COLLISION_PATTERN = r"^(thumb|index|middle|ring|pinky)_tip_collision$"
-PALM_PHALANX_COLLISION_PATTERN = r"^(palm|(thumb|index|middle|ring|pinky)_[0123])_collision$"
+PALM_PHALANX_COLLISION_PATTERN = r"^(palm|(thumb|index|middle|ring|pinky)_[012])_collision$"
 NON_TIP_BODY_PATTERN = r"^(thumb|index|middle|ring|pinky)_[123]$"
 FINGER_TIP_RADIUS_M = 0.011
 NOMINAL_TOTAL_MASS_KG = 1.2072

@@ -101,7 +101,7 @@ def make_thingdroid_sensors() -> tuple[ContactSensorCfg | TerrainHeightSensorCfg
         ),
         secondary=ContactMatch(mode="body", pattern="terrain"),
         fields=("found",),
-        reduce="none",
+        reduce="netforce",
         num_slots=1,
     )
 
@@ -110,7 +110,7 @@ def make_thingdroid_sensors() -> tuple[ContactSensorCfg | TerrainHeightSensorCfg
         primary=ContactMatch(mode="subtree", pattern=ROOT_BODY_NAME, entity="robot"),
         secondary=ContactMatch(mode="subtree", pattern=ROOT_BODY_NAME, entity="robot"),
         fields=("found",),
-        reduce="none",
+        reduce="netforce",
         num_slots=1,
     )
 

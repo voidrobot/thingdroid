@@ -17,14 +17,14 @@ from mjlab.envs import ManagerBasedRlEnv
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 
 from thingdroid_rl.tasks.recovery import (
-    HERMIT_CRAB_RECOVERY_PROFILE,
     RECOVERY_BUCKETS,
+    TILT_BUCKET_SPECS,
     RecoveryBucket,
     get_recovery_profile,
     make_recovery_env_cfg,
     orientation_alignment,
+    quat_from_euler_xyz,
 )
-from thingdroid_rl.tasks.recovery.events import _TILT_BUCKET_SPECS, _quat_from_euler_xyz
 
 _DEFAULT_ROBOT_CFG = SceneEntityCfg("robot")
 
@@ -41,18 +41,18 @@ def _canonical_bucket_poses(
     if bucket is RecoveryBucket.PALM_COLLAPSE:
         lim = math.radians(20.0)
         angles = (fracs * 2.0 - 1.0) * lim
-        pos[:, 2] = 0.065 + 0.020 * fracs
-        return pos, _quat_from_euler_xyz(angles, -angles * 0.5, zeros)
+        pos[:, 2] = 0.085 + 0.020 * fracs
+        return pos, quat_from_euler_xyz(angles, -angles * 0.5, zeros)
 
-    spec = _TILT_BUCKET_SPECS[bucket]
+    spec = TILT_BUCKET_SPECS[bucket]
     lo = math.radians(spec.lo_base_deg + spec.lo_scale_deg)
     hi = math.radians(spec.hi_base_deg + spec.hi_scale_deg)
     primary = spec.sign * (lo + fracs * (hi - lo))
     cross = torch.zeros(k_poses, device=device)
     pos[:, 2] = spec.z_base + spec.z_span * 0.5
     if spec.axis == "pitch":
-        return pos, _quat_from_euler_xyz(cross, primary, zeros)
-    return pos, _quat_from_euler_xyz(primary, cross, zeros)
+        return pos, quat_from_euler_xyz(cross, primary, zeros)
+    return pos, quat_from_euler_xyz(primary, cross, zeros)
 
 
 def _rollout_candidates(
@@ -84,6 +84,7 @@ def _rollout_candidates(
     root_vel = torch.zeros((num_envs, 6), device=device)
     robot.write_root_state_to_sim(torch.cat([root_pos, init_quat, root_vel], dim=-1), env_ids=env_ids)
     robot.write_joint_state_to_sim(init_q_base, torch.zeros_like(init_q_base), env_ids=env_ids)
+    env.sim.forward()
 
     knots = torch.cat([init_q_base.unsqueeze(1), cand], dim=1)  # (N, 5, 20)
     total_steps = 4 * seg_steps + hold_steps
@@ -264,13 +265,13 @@ def _optimize_bucket_cem(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate CEM recovery reference waypoints.")
     parser.add_argument("--profile", required=True, help="Profile name (`spider`, `crab`, `hermit_crab`).")
-    parser.add_argument("--num-cands", type=int, default=64, help="CEM candidate count per generation.")
+    parser.add_argument("--num-cands", type=int, default=128, help="CEM candidate count per generation.")
     parser.add_argument("--k-poses", type=int, default=4, help="Stratified canonical poses per candidate.")
-    parser.add_argument("--gens", type=int, default=20, help="CEM generations per bucket.")
-    parser.add_argument("--elites", type=int, default=12, help="Elite count per generation.")
+    parser.add_argument("--gens", type=int, default=30, help="CEM generations per bucket.")
+    parser.add_argument("--elites", type=int, default=16, help="Elite count per generation.")
     parser.add_argument("--seg-steps", type=int, default=12, help="50 Hz steps per waypoint segment.")
     parser.add_argument("--hold-steps", type=int, default=35, help="50 Hz settling steps after wp[3].")
-    parser.add_argument("--init-std", type=float, default=0.35, help="Initial CEM sampling std (rad).")
+    parser.add_argument("--init-std", type=float, default=0.50, help="Initial CEM sampling std (rad).")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility.")
     parser.add_argument(
         "--buckets",
@@ -311,9 +312,10 @@ def main() -> None:
         with np.load(out_path) as prev:
             existing = {k: prev[k].copy() for k in prev.files}
 
-    seed_path = Path(args.seed_npz) if args.seed_npz else HERMIT_CRAB_RECOVERY_PROFILE.waypoints_npz
-    with np.load(seed_path) as seed_file:
-        seed_data = {b: seed_file[b].copy() for b in RECOVERY_BUCKETS}
+    seed_data: dict[str, np.ndarray] | None = None
+    if args.seed_npz:
+        with np.load(Path(args.seed_npz)) as seed_file:
+            seed_data = {b: seed_file[b].copy() for b in RECOVERY_BUCKETS}
 
     num_envs = args.num_cands * args.k_poses
     cfg = make_recovery_env_cfg(profile=profile, play=True)
@@ -343,10 +345,34 @@ def main() -> None:
         for bucket in RECOVERY_BUCKETS:
             if bucket not in target_buckets:
                 continue
-            base_wps = torch.from_numpy(seed_data[bucket]).to(device=device, dtype=torch.float32)
-            seed_wps = base_wps.clone()
-            seed_wps[2] = 0.5 * base_wps[2] + 0.5 * target_q
-            seed_wps[3] = target_q
+            if seed_data is not None:
+                base_wps = torch.from_numpy(seed_data[bucket]).to(device=device, dtype=torch.float32)
+                seed_wps = base_wps.clone()
+                seed_wps[2] = 0.5 * base_wps[2] + 0.5 * target_q
+                seed_wps[3] = target_q
+            else:
+                # Thumb-lever push-up seed: swing thumb (joint01=+1.1) underneath the palm as a
+                # kickstand while curling finger PIP/DIP joints so all 5 tips dig in and lift the palm.
+                q_push = target_q.clone()
+                q_push[0] = 0.5
+                q_push[1] = 1.15
+                q_push[2] = 1.05
+                q_push[3] = 0.95
+                for f_idx in range(1, 5):
+                    q_push[4 * f_idx + 1] = max(float(target_q[4 * f_idx + 1].item()), 0.45)
+                    q_push[4 * f_idx + 2] = 0.95
+                    q_push[4 * f_idx + 3] = 0.85
+                q_lift = 0.5 * q_push + 0.5 * target_q
+                q_lift[1] = 1.25
+                seed_wps = torch.stack(
+                    [
+                        q_push,
+                        q_lift,
+                        0.25 * q_push + 0.75 * target_q,
+                        target_q,
+                    ],
+                    dim=0,
+                )
             out_dict[bucket] = _optimize_bucket_cem(
                 env,
                 bucket,

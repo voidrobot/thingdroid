@@ -27,11 +27,21 @@ class RecoveryDifficultyStage:
     crouch_depth: float = 0.0
 
     def __post_init__(self) -> None:
+        if self.step < 0:
+            raise ValueError(f"RecoveryDifficultyStage.step must be non-negative: {self.step}")
         if len(self.bucket_probs) != len(RECOVERY_BUCKETS):
             raise ValueError(
                 f"bucket_probs length ({len(self.bucket_probs)}) must match "
                 f"RECOVERY_BUCKETS ({len(RECOVERY_BUCKETS)})."
             )
+        if any(p < 0.0 for p in self.bucket_probs) or sum(self.bucket_probs) <= 0.0:
+            raise ValueError(
+                f"bucket_probs must be non-negative with positive sum: {self.bucket_probs}"
+            )
+        if self.tilt_scale < 0.0 or self.joint_noise_scale < 0.0 or self.crouch_depth < 0.0:
+            raise ValueError("tilt_scale, joint_noise_scale, and crouch_depth must be non-negative.")
+        if not (0.0 <= self.crouch_prob <= 1.0):
+            raise ValueError(f"crouch_prob must be in [0, 1]: {self.crouch_prob}")
 
 
 def recovery_difficulty_curriculum(

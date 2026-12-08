@@ -12,7 +12,7 @@ import torch
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.utils.lab_api.math import quat_apply_inverse
 
-from thingdroid_rl.robot import FINGER_TIP_SITES, HOME_FRAME
+from thingdroid_rl.tasks.locomotion.constants import HERMIT_CRAB_HOME_FRAME
 from thingdroid_rl.tasks.recovery.constants import (
     HANDOFF_ANG_VEL_MAX,
     HANDOFF_COS_SIM_MIN,
@@ -23,7 +23,6 @@ from thingdroid_rl.tasks.recovery.constants import (
     HANDOFF_ROOT_Z_MIN,
     RECOVERY_BUCKETS,
     RECOVERY_WAYPOINTS_NPZ,
-    SETTLE_Q_OFFSETS,
 )
 from thingdroid_rl.tasks.recovery.events import get_recovery_state
 
@@ -31,21 +30,25 @@ if TYPE_CHECKING:
     from mjlab.envs import ManagerBasedRlEnv
 
 _DEFAULT_ROBOT_CFG = SceneEntityCfg("robot")
-_DEFAULT_TIPS_CFG = SceneEntityCfg("robot", site_names=FINGER_TIP_SITES)
 
 _SettleOffsetsArg = Mapping[str, float] | Sequence[tuple[str, float]] | None
 _HOME_GRAV_CACHE: dict[tuple[tuple[float, float, float, float], str], torch.Tensor] = {}
-_WAYPOINTS_CACHE: dict[tuple[str, int, str], torch.Tensor] = {}
+_WAYPOINTS_CACHE: dict[tuple[str, str], torch.Tensor] = {}
 _SETTLE_Q_CACHE: WeakKeyDictionary[
     ManagerBasedRlEnv,
     dict[tuple[str, tuple[tuple[str, float], ...]], torch.Tensor],
 ] = WeakKeyDictionary()
 
 
+def clear_recovery_waypoint_cache() -> None:
+    """Clear the cached recovery waypoint tensors (e.g. after regenerating `.npz` artifacts)."""
+    _WAYPOINTS_CACHE.clear()
+
+
 def _normalize_offsets(settle_q_offsets: _SettleOffsetsArg) -> tuple[tuple[str, float], ...]:
     """Normalize joint-offset overrides into a canonical sorted tuple for cache keys."""
-    if settle_q_offsets is None:
-        return tuple(sorted((k, float(v)) for k, v in SETTLE_Q_OFFSETS.items()))
+    if not settle_q_offsets:
+        return ()
     if isinstance(settle_q_offsets, Mapping):
         return tuple(sorted((k, float(v)) for k, v in settle_q_offsets.items()))
     return tuple(sorted((k, float(v)) for k, v in settle_q_offsets))
@@ -98,20 +101,25 @@ def _get_recovery_ref_waypoints(
     device: str | torch.device,
     waypoints_path: Path | str = RECOVERY_WAYPOINTS_NPZ,
 ) -> torch.Tensor:
-    """Load, validate, and cache `(B, K, 20)` CEM recovery waypoints keyed by path, mtime, device."""
-    resolved = Path(waypoints_path).resolve()
-    mtime_ns = resolved.stat().st_mtime_ns
-    key = (str(resolved), mtime_ns, str(torch.device(device)))
+    """Load, validate, and cache `(B, K, 20)` CEM recovery waypoints without per-step filesystem I/O."""
+    key = (str(waypoints_path), str(torch.device(device)))
     cached = _WAYPOINTS_CACHE.get(key)
     if cached is None:
+        resolved = Path(waypoints_path).resolve()
         with np.load(resolved) as data:
             missing = [b for b in RECOVERY_BUCKETS if b not in data.files]
             if missing:
                 raise KeyError(f"Waypoints file {resolved} missing buckets: {missing}")
             wps = np.stack([data[b] for b in RECOVERY_BUCKETS], axis=0).astype(np.float32)
-        if wps.ndim != 3 or wps.shape[0] != len(RECOVERY_BUCKETS) or wps.shape[2] != 20:
+        if (
+            wps.ndim != 3
+            or wps.shape[0] != len(RECOVERY_BUCKETS)
+            or wps.shape[1] < 1
+            or wps.shape[2] != 20
+        ):
             raise ValueError(
-                f"Invalid waypoints shape {wps.shape} in {resolved}; expected ({len(RECOVERY_BUCKETS)}, K, 20)."
+                f"Invalid waypoints shape {wps.shape} in {resolved}; "
+                f"expected ({len(RECOVERY_BUCKETS)}, K>=1, 20)."
             )
         if not np.isfinite(wps).all():
             raise ValueError(f"Non-finite values detected in waypoints file {resolved}.")
@@ -120,10 +128,33 @@ def _get_recovery_ref_waypoints(
     return cached
 
 
+def recovery_critic_state_obs(
+    env: ManagerBasedRlEnv,
+    settle_start_step: int = 180,
+    settle_end_step: int = 230,
+) -> torch.Tensor:
+    """7D privileged Critic observation `[ep_progress(1), settle_gate(1), bucket_onehot(5)]`.
+
+    Eliminates non-Markovian value aliasing across episode-time-gated settling penalties and
+    bucket-dependent CEM reference trajectories without modifying the 66D Actor contract.
+    """
+    max_len = max(1.0, float(env.max_episode_length))
+    ep_prog = (env.episode_length_buf.float() / max_len).clamp(0.0, 1.0).unsqueeze(-1)
+    settle_gate = _settle_time_gate(
+        env, start_step=settle_start_step, end_step=settle_end_step
+    ).unsqueeze(-1)
+    num_buckets = len(RECOVERY_BUCKETS)
+    bucket_oh = torch.zeros((env.num_envs, num_buckets), device=env.device, dtype=torch.float32)
+    state = get_recovery_state(env)
+    if state is not None and state.bucket_idx.shape[0] == env.num_envs:
+        bucket_oh.scatter_(1, state.bucket_idx.clamp(0, num_buckets - 1).unsqueeze(-1), 1.0)
+    return torch.cat((ep_prog, settle_gate, bucket_oh), dim=-1)
+
+
 def orientation_alignment(
     env: ManagerBasedRlEnv,
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
-    target_rot: tuple[float, float, float, float] = HOME_FRAME.rot,
+    target_rot: tuple[float, float, float, float] = HERMIT_CRAB_HOME_FRAME.rot,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return `(l2_err_sq, cos_sim)` between current projected gravity and `target_rot`."""
     asset = env.scene[asset_cfg.name]
@@ -137,7 +168,7 @@ def orientation_alignment(
 def recovery_orientation(
     env: ManagerBasedRlEnv,
     std: float = 0.65,
-    target_rot: tuple[float, float, float, float] = HOME_FRAME.rot,
+    target_rot: tuple[float, float, float, float] = HERMIT_CRAB_HOME_FRAME.rot,
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
 ) -> torch.Tensor:
     """Reward aligning gravity with `target_rot`, gated by palm CoM lift."""
@@ -150,10 +181,10 @@ def recovery_orientation(
 
 def recovery_height(
     env: ManagerBasedRlEnv,
-    target_height: float = 0.138,
+    target_height: float = 0.144,
     min_height: float = 0.030,
     orient_std: float = 0.85,
-    target_rot: tuple[float, float, float, float] = HOME_FRAME.rot,
+    target_rot: tuple[float, float, float, float] = HERMIT_CRAB_HOME_FRAME.rot,
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
 ) -> torch.Tensor:
     """Two-stage height reward: ungated palm CoM lift + wrist `root_z` climb to `target_height`."""
@@ -177,7 +208,7 @@ def recovery_tip_support(
     min_z: float = 0.055,
     tip_target_z: float = 0.0108,
     tip_prox_std: float = 0.0035,
-    asset_cfg: SceneEntityCfg = _DEFAULT_TIPS_CFG,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
 ) -> torch.Tensor:
     """Reward continuous 5-fingertip ground proximity and full 5-tip contact."""
     asset = env.scene[asset_cfg.name]
@@ -203,8 +234,8 @@ def recovery_home_pose(
     std: float = 0.50,
     min_z: float = 0.055,
     orient_std: float = 0.75,
-    target_rot: tuple[float, float, float, float] = HOME_FRAME.rot,
-    settle_q_offsets: _SettleOffsetsArg = None,
+    target_rot: tuple[float, float, float, float] = HERMIT_CRAB_HOME_FRAME.rot,
+    settle_q_offsets: _SettleOffsetsArg = (),
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
 ) -> torch.Tensor:
     """Reward settling joint angles onto the verified 5-tip grounded target pose."""
@@ -222,18 +253,18 @@ def recovery_stillness(
     env: ManagerBasedRlEnv,
     min_z: float = 0.120,
     orient_std: float = 0.45,
-    target_rot: tuple[float, float, float, float] = HOME_FRAME.rot,
+    target_rot: tuple[float, float, float, float] = HERMIT_CRAB_HOME_FRAME.rot,
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
 ) -> torch.Tensor:
-    """Wide-basin stillness reward on root velocities and joint velocities once upright."""
+    """Smooth stillness reward on root and joint velocities once upright (tightened around 0.35 rad/s)."""
     asset = env.scene[asset_cfg.name]
     err_sq, _ = orientation_alignment(env, asset_cfg, target_rot=target_rot)
     orient_gate = torch.exp(-err_sq / (orient_std * orient_std))
-    z_gate = (asset.data.root_link_pos_w[:, 2] >= min_z).float()
+    z_gate = torch.clamp((asset.data.root_link_pos_w[:, 2] - (min_z - 0.015)) / 0.015, 0.0, 1.0)
     lin_sq = torch.sum(asset.data.root_com_lin_vel_b**2, dim=-1)
     ang_sq = torch.sum(asset.data.root_com_ang_vel_b**2, dim=-1)
     dq_mse = torch.mean(asset.data.joint_vel**2, dim=-1)
-    return orient_gate * z_gate * torch.exp(-(lin_sq / 0.04 + ang_sq / 0.20 + dq_mse / 4.0))
+    return orient_gate * z_gate * torch.exp(-(lin_sq / 0.04 + ang_sq / 0.20 + dq_mse / 0.50))
 
 
 def _settle_time_gate(
@@ -274,7 +305,7 @@ def recovery_upright_action_rate(
 def recovery_upright_mask(
     env: ManagerBasedRlEnv,
     palm_sensor_name: str = "palm_ground_contact",
-    target_rot: tuple[float, float, float, float] = HOME_FRAME.rot,
+    target_rot: tuple[float, float, float, float] = HERMIT_CRAB_HOME_FRAME.rot,
     handoff_root_z_min: float = HANDOFF_ROOT_Z_MIN,
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
 ) -> torch.Tensor:
@@ -298,7 +329,7 @@ def recovery_upright_mask(
 def recovery_upright_bonus(
     env: ManagerBasedRlEnv,
     palm_sensor_name: str = "palm_ground_contact",
-    target_rot: tuple[float, float, float, float] = HOME_FRAME.rot,
+    target_rot: tuple[float, float, float, float] = HERMIT_CRAB_HOME_FRAME.rot,
     handoff_root_z_min: float = HANDOFF_ROOT_Z_MIN,
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
 ) -> torch.Tensor:
@@ -317,7 +348,7 @@ def recovery_success_mask(
     palm_sensor_name: str = "palm_ground_contact",
     feet_sensor_name: str = "feet_ground_contact",
     min_tips: int = HANDOFF_MIN_TIPS,
-    target_rot: tuple[float, float, float, float] = HOME_FRAME.rot,
+    target_rot: tuple[float, float, float, float] = HERMIT_CRAB_HOME_FRAME.rot,
     handoff_root_z_min: float = HANDOFF_ROOT_Z_MIN,
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
 ) -> torch.Tensor:
@@ -347,7 +378,7 @@ def recovery_success_bonus(
     palm_sensor_name: str = "palm_ground_contact",
     feet_sensor_name: str = "feet_ground_contact",
     min_tips: int = HANDOFF_MIN_TIPS,
-    target_rot: tuple[float, float, float, float] = HOME_FRAME.rot,
+    target_rot: tuple[float, float, float, float] = HERMIT_CRAB_HOME_FRAME.rot,
     handoff_root_z_min: float = HANDOFF_ROOT_Z_MIN,
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
 ) -> torch.Tensor:
@@ -368,16 +399,24 @@ def recovery_ref_tracking(
     std: float = 0.45,
     seg_steps: int = 12,
     waypoints_path: Path | str = RECOVERY_WAYPOINTS_NPZ,
-    settle_q_offsets: _SettleOffsetsArg = None,
+    settle_q_offsets: _SettleOffsetsArg = (),
+    target_rot: tuple[float, float, float, float] = HERMIT_CRAB_HOME_FRAME.rot,
+    post_orient_std: float = 0.75,
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
 ) -> torch.Tensor:
-    """DeepMimic joint-trajectory tracking over CEM-verified recovery waypoints."""
+    """DeepMimic joint-trajectory tracking over CEM-verified recovery waypoints.
+
+    Ungated during the active CEM ignition window (`t_step < num_wps * seg_steps`) so the hand
+    can push off the floor, then orientation-gated during the hold phase (`t_step >= total_steps`)
+    to eliminate the passive lying-collapsed local optimum.
+    """
     asset = env.scene[asset_cfg.name]
     wps_all = _get_recovery_ref_waypoints(env.device, waypoints_path=waypoints_path)
     state = get_recovery_state(env)
     q_settle = _get_recovery_settle_q(env, asset_cfg, settle_q_offsets=settle_q_offsets)
     if state is None:
         q_ref = q_settle
+        use_settle = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
     else:
         num_wps = int(wps_all.shape[1])
         wps = wps_all[state.bucket_idx]
@@ -394,4 +433,7 @@ def recovery_ref_tracking(
         q_ref = torch.where(use_settle.unsqueeze(-1), q_settle, interp)
     q_err = asset.data.joint_pos - q_ref
     mse = torch.mean(q_err * q_err, dim=-1)
-    return torch.exp(-mse / (std * std))
+    rew = torch.exp(-mse / (std * std))
+    err_sq, _ = orientation_alignment(env, asset_cfg, target_rot=target_rot)
+    post_gate = torch.exp(-err_sq / (post_orient_std * post_orient_std))
+    return torch.where(use_settle, rew * post_gate, rew)

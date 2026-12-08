@@ -15,12 +15,12 @@ from thingdroid_rl.tasks.locomotion.constants import (
 )
 from thingdroid_rl.tasks.recovery.constants import (
     HANDOFF_ROOT_Z_MIN,
+    RECOVERY_BUCKETS,
     RECOVERY_CRAB_TASK_ID,
     RECOVERY_HERMIT_CRAB_TASK_ID,
     RECOVERY_LEGACY_TASK_ID,
     RECOVERY_SPIDER_TASK_ID,
     RECOVERY_WAYPOINTS_DIR,
-    SETTLE_Q_OFFSETS,
 )
 
 
@@ -43,6 +43,22 @@ class RecoveryProfile:
     train_bucket_probs: tuple[float, ...] = (0.20, 0.22, 0.20, 0.14, 0.24)
     settle_q_offsets: tuple[tuple[str, float], ...] = ()
     legacy_task_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if len(self.train_bucket_probs) != len(RECOVERY_BUCKETS):
+            raise ValueError(
+                f"RecoveryProfile.train_bucket_probs length ({len(self.train_bucket_probs)}) "
+                f"must match RECOVERY_BUCKETS ({len(RECOVERY_BUCKETS)})."
+            )
+        if any(p < 0.0 for p in self.train_bucket_probs) or sum(self.train_bucket_probs) <= 0.0:
+            raise ValueError(
+                f"RecoveryProfile.train_bucket_probs must be non-negative with positive sum: "
+                f"{self.train_bucket_probs}"
+            )
+        if self.target_height <= 0.0 or self.handoff_root_z_min <= 0.0 or self.stillness_min_z <= 0.0:
+            raise ValueError("RecoveryProfile height thresholds must be strictly positive.")
+        if len(self.target_frame.rot) != 4:
+            raise ValueError(f"RecoveryProfile.target_frame.rot must be 4D wxyz: {self.target_frame.rot}")
 
     @property
     def target_rot(self) -> tuple[float, float, float, float]:
@@ -69,7 +85,6 @@ HERMIT_CRAB_RECOVERY_PROFILE = RecoveryProfile(
     target_height=0.144,
     handoff_root_z_min=HANDOFF_ROOT_Z_MIN,
     stillness_min_z=0.120,
-    settle_q_offsets=tuple(SETTLE_Q_OFFSETS.items()),
     legacy_task_ids=(RECOVERY_LEGACY_TASK_ID,),
 )
 

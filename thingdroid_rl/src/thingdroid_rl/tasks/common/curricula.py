@@ -39,9 +39,16 @@ def resolve_stage[TStage: StepStage](step: int, stages: Sequence[TStage]) -> tup
     """Return `(stage_idx, stage)` for the highest stage with `stage.step <= step`."""
     if not stages:
         raise ValueError("Curriculum stages sequence must not be empty.")
+    prev_step = -1
     selected_idx = 0
     selected = stages[0]
     for idx, stage in enumerate(stages):
+        if stage.step < prev_step:
+            raise ValueError(
+                f"Curriculum stages must be sorted by non-decreasing step: "
+                f"{[s.step for s in stages]}"
+            )
+        prev_step = stage.step
         if step >= stage.step:
             selected_idx = idx
             selected = stage
