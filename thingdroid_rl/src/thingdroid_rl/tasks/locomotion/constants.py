@@ -178,3 +178,62 @@ CRAB_STANCE_TIP_CENTER_XY: tuple[tuple[float, float], ...] = (
 CRAB_GAIT_FREQ: float = 1.2
 CRAB_WAVE_DUTY: float = DEFAULT_WAVE_DUTY
 CRAB_WAVE_OFFSETS: tuple[float, ...] = DEFAULT_WAVE_OFFSETS
+
+# ---------------------------------------------------------------------------
+# 4. Thing (upright evenly-spaced extended-finger 159 mm Addams-Family stride)
+# ---------------------------------------------------------------------------
+# Static invariants: pitch=-30.40 deg, roll=+1.33 deg, base_z=158.72 mm,
+# front-4 evenly spaced dx=[56.0, 56.0, 56.0] mm, 5-tip CoM margin 41.4 mm,
+# front-4 lifted margins +5.4..+41.4 mm (thumb lifted -36.2 mm, compensated by
+# dynamic forward weight-shift during the thumb swing window for clean airborne lift),
+# knuckle z=38.3 mm, 0 self-collisions, 5s static hold sag 1.05 mm with 5/5 floor contacts.
+THING_BASE_PITCH_DEG: float = -30.40
+THING_BASE_ROLL_DEG: float = 1.33
+THING_BASE_Z: float = 0.15872
+
+THING_HOME_FRAME = EntityCfg.InitialStateCfg(
+    pos=(0.0, 0.0, THING_BASE_Z),
+    rot=(0.964946, -0.262191, 0.011197, 0.003042),
+    joint_pos={
+        # Thumb (joint00..03) — aft kickstand with airborne swing clearance
+        "joint00": 1.2384,
+        "joint01": -1.0480,
+        "joint02": 0.4510,
+        "joint03": 0.0277,
+        # Index (joint10..13) — evenly spaced extended upright leg
+        "joint10": 0.3475,
+        "joint11": 0.1929,
+        "joint12": 0.4869,
+        "joint13": 0.4306,
+        # Middle (joint20..23) — evenly spaced extended upright leg
+        "joint20": 0.0321,
+        "joint21": 0.1500,
+        "joint22": 0.2202,
+        "joint23": 0.1597,
+        # Ring (joint30..33) — evenly spaced extended upright leg
+        "joint30": -0.2371,
+        "joint31": 0.1500,
+        "joint32": 0.3287,
+        "joint33": 0.4385,
+        # Pinky (joint40..43) — evenly spaced extended upright leg
+        "joint40": -0.4474,
+        "joint41": 0.3579,
+        "joint42": 0.4164,
+        "joint43": 0.2635,
+    },
+    joint_vel={".*": 0.0},
+)
+
+THING_STANCE_TIP_CENTER_XY: tuple[tuple[float, float], ...] = (
+    (-0.0381, -0.0054),  # thumb_tip (aft kickstand)
+    (-0.0783, +0.1201),  # index_tip (front-left, dx=56 mm)
+    (-0.0223, +0.1641),  # middle_tip (front-center-left, dx=56 mm)
+    (+0.0337, +0.1359),  # ring_tip (front-center-right, dx=56 mm)
+    (+0.0897, +0.0893),  # pinky_tip (front-right, dx=56 mm)
+)
+
+THING_GAIT_FREQ: float = 1.55
+THING_WAVE_DUTY: float = 0.74
+# Brisk, exaggerated alternating front-4 cadence (index -> ring -> middle -> pinky),
+# followed by a clean airborne thumb swing on phi in [0.74, 1.00) while front-4 support.
+THING_WAVE_OFFSETS: tuple[float, ...] = (0.00, 0.74, 0.40, 0.58, 0.24)

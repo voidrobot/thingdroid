@@ -33,15 +33,23 @@ from thingdroid_rl.tasks.locomotion.template import (
     build_locomotion_env_cfg,
     build_locomotion_rl_cfg,
 )
+from thingdroid_rl.tasks.locomotion.thing_env_cfg import (
+    THING_TUNING,
+    ThingRlCfg,
+    make_thing_env_cfg,
+    make_thing_rl_cfg,
+)
 
 __all__ = [
     "CRAB_TUNING",
     "HERMIT_CRAB_TUNING",
     "SPIDER_TUNING",
+    "THING_TUNING",
     "CrabRlCfg",
     "HermitCrabRlCfg",
     "LocomotionTuningCfg",
     "SpiderRlCfg",
+    "ThingRlCfg",
     "build_locomotion_env_cfg",
     "build_locomotion_rl_cfg",
     "make_crab_env_cfg",
@@ -52,6 +60,8 @@ __all__ = [
     "make_locomotion_rl_cfg",
     "make_spider_env_cfg",
     "make_spider_rl_cfg",
+    "make_thing_env_cfg",
+    "make_thing_rl_cfg",
 ]
 
 
@@ -59,6 +69,7 @@ _TUNING_BY_PROFILE: dict[str, LocomotionTuningCfg] = {
     "spider": SPIDER_TUNING,
     "crab": CRAB_TUNING,
     "hermit_crab": HERMIT_CRAB_TUNING,
+    "thing": THING_TUNING,
 }
 
 

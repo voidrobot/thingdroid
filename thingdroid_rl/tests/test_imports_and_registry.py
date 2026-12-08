@@ -11,6 +11,7 @@ EXPECTED_TASKS = {
     "Mjlab-Locomotion-HermitCrab-ThingDroid",
     "Mjlab-Locomotion-Spider-ThingDroid",
     "Mjlab-Locomotion-Crab-ThingDroid",
+    "Mjlab-Locomotion-Thing-ThingDroid",
     "Mjlab-Recovery-HermitCrab-ThingDroid",
     "Mjlab-Recovery-Spider-ThingDroid",
     "Mjlab-Recovery-Crab-ThingDroid",

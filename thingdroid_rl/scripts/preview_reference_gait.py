@@ -13,6 +13,7 @@ import numpy as np
 from thingdroid_rl.actuator.xc330_bam import XC330_DEFAULT_ERROR_GAIN, XC330_PROVISIONAL_JSON
 from thingdroid_rl.robot import FINGER_TIP_RADIUS_M, FINGER_TIP_SITES, THINGDROID_SCENE_XML
 from thingdroid_rl.tasks.locomotion import (
+    LOCOMOTION_PROFILES,
     get_locomotion_profile,
     get_reference_gait,
     load_cem_reference_gait,
@@ -197,7 +198,11 @@ def _run_open_loop_physics_check(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Preview ThingDroid 5-finger reference gait.")
-    parser.add_argument("--pattern", choices=("hermit_crab", "spider", "crab"), default="hermit_crab")
+    parser.add_argument(
+        "--pattern",
+        choices=tuple(LOCOMOTION_PROFILES.keys()),
+        default="hermit_crab",
+    )
     parser.add_argument(
         "--gait",
         choices=("forward", "backward", "crab_pos", "crab_neg", "turn_pos", "turn_neg"),

@@ -34,8 +34,21 @@ from thingdroid_rl.tasks.locomotion.constants import (
     SPIDER_STANCE_TIP_CENTER_XY,
     SPIDER_WAVE_DUTY,
     SPIDER_WAVE_OFFSETS,
+    THING_BASE_PITCH_DEG,
+    THING_BASE_ROLL_DEG,
+    THING_BASE_Z,
+    THING_GAIT_FREQ,
+    THING_HOME_FRAME,
+    THING_STANCE_TIP_CENTER_XY,
+    THING_WAVE_DUTY,
+    THING_WAVE_OFFSETS,
 )
-from thingdroid_rl.tasks.task_ids import CRAB_TASK_ID, HERMIT_CRAB_TASK_ID, SPIDER_TASK_ID
+from thingdroid_rl.tasks.task_ids import (
+    CRAB_TASK_ID,
+    HERMIT_CRAB_TASK_ID,
+    SPIDER_TASK_ID,
+    THING_TASK_ID,
+)
 
 
 @dataclass(frozen=True)
@@ -130,11 +143,33 @@ CRAB_PROFILE = LocomotionProfile(
     weight_shift_xy=(0.006, 0.006),
 )
 
+THING_PROFILE = LocomotionProfile(
+    name="thing",
+    task_id=THING_TASK_ID,
+    experiment_name="thingdroid_thing",
+    home_frame=THING_HOME_FRAME,
+    stance_tip_center_xy=THING_STANCE_TIP_CENTER_XY,
+    base_pitch_deg=THING_BASE_PITCH_DEG,
+    base_roll_deg=THING_BASE_ROLL_DEG,
+    base_z=THING_BASE_Z,
+    target_height=THING_BASE_Z,
+    min_height_termination=0.095,
+    non_tip_min_z=0.022,
+    gait_freq=THING_GAIT_FREQ,
+    wave_duty=THING_WAVE_DUTY,
+    wave_offsets=THING_WAVE_OFFSETS,
+    stride=0.044,
+    yaw_stride_rad=0.26,
+    lift_height=0.048,
+    weight_shift_xy=(0.014, 0.022),
+)
+
 LOCOMOTION_PROFILES = MappingProxyType(
     {
         HERMIT_CRAB_PROFILE.name: HERMIT_CRAB_PROFILE,
         SPIDER_PROFILE.name: SPIDER_PROFILE,
         CRAB_PROFILE.name: CRAB_PROFILE,
+        THING_PROFILE.name: THING_PROFILE,
     }
 )
 

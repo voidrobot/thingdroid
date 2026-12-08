@@ -12,6 +12,7 @@ from thingdroid_rl.tasks.task_ids import (
     RECOVERY_SPIDER_TASK_ID,
     RECOVERY_TASK_ID,
     SPIDER_TASK_ID,
+    THING_TASK_ID,
 )
 
 __all__ = [
@@ -22,6 +23,7 @@ __all__ = [
     "RECOVERY_SPIDER_TASK_ID",
     "RECOVERY_TASK_ID",
     "SPIDER_TASK_ID",
+    "THING_TASK_ID",
     "register_thingdroid_tasks",
 ]
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 HERMIT_CRAB_TASK_ID = "Mjlab-Locomotion-HermitCrab-ThingDroid"
 SPIDER_TASK_ID = "Mjlab-Locomotion-Spider-ThingDroid"
 CRAB_TASK_ID = "Mjlab-Locomotion-Crab-ThingDroid"
+THING_TASK_ID = "Mjlab-Locomotion-Thing-ThingDroid"
 
 RECOVERY_HERMIT_CRAB_TASK_ID = "Mjlab-Recovery-HermitCrab-ThingDroid"
 RECOVERY_SPIDER_TASK_ID = "Mjlab-Recovery-Spider-ThingDroid"
