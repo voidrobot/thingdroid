@@ -12,8 +12,13 @@ from thingdroid_rl.tasks.recovery.template import (
     build_recovery_rl_cfg,
 )
 
-# Override any field of `RecoveryTuningCfg` here for HermitCrab-specific recovery tuning.
-HERMIT_CRAB_RECOVERY_TUNING = RecoveryTuningCfg()
+# HermitCrab narrow 84 mm high-arch stance: stronger exploration for thumb_side,
+# tighter self-collision penalty, and stronger home-pose anchoring after ref decay.
+HERMIT_CRAB_RECOVERY_TUNING = RecoveryTuningCfg(
+    entropy_coef=0.004,
+    self_collision_weight=-2.5,
+    recovery_home_pose_weight=5.0,
+)
 
 
 def make_hermit_crab_recovery_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:

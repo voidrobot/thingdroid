@@ -9,9 +9,11 @@ curricula restart cleanly on new motors or tasks.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 from mjlab.rl import MjlabOnPolicyRunner
+from mjlab.rl.exporter_utils import attach_metadata_to_onnx, get_base_metadata
 from mjlab.tasks.velocity.rl import VelocityOnPolicyRunner
 
 WARM_START_ENV = "THINGDROID_WARM_START"
@@ -32,7 +34,19 @@ class _WarmStartMixin:
 
 
 class WarmStartOnPolicyRunner(_WarmStartMixin, MjlabOnPolicyRunner):
-    """MjlabOnPolicyRunner with optional `THINGDROID_WARM_START=1` curriculum reset."""
+    """MjlabOnPolicyRunner with optional `THINGDROID_WARM_START=1` reset and automatic ONNX export."""
+
+    def save(self, path: str, infos: dict[str, Any] | None = None) -> None:
+        super().save(path, infos)
+        policy_dir = Path(path).parent
+        filename = f"{policy_dir.name}.onnx"
+        onnx_path = policy_dir / filename
+        try:
+            self.export_policy_to_onnx(str(policy_dir), filename)
+            metadata = get_base_metadata(self.env.unwrapped, "local")
+            attach_metadata_to_onnx(str(onnx_path), metadata)
+        except Exception as exc:
+            print(f"[WARN] ONNX export failed (training continues): {exc}")
 
 
 class WarmStartVelocityOnPolicyRunner(_WarmStartMixin, VelocityOnPolicyRunner):

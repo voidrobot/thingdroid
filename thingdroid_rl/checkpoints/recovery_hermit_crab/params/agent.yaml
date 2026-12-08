@@ -1,20 +1,20 @@
 seed: 42
 num_steps_per_env: 24
-max_iterations: 2000
+max_iterations: 1000
 obs_groups:
   actor: !!python/tuple
   - actor
   critic: !!python/tuple
   - critic
 save_interval: 200
-experiment_name: thingdroid_recovery
-run_name: recovery_full_v1
+experiment_name: thingdroid_recovery_hermit_crab
+run_name: rec_v3_hermit_crab_final
 logger: tensorboard
 wandb_project: mjlab
 wandb_tags: !!python/tuple []
-resume: false
-load_run: .*
-load_checkpoint: model_.*.pt
+resume: true
+load_run: 2026-12-08_20-18-34_rec_v3_hermit_crab_mid
+load_checkpoint: model_999.pt
 clip_actions: null
 upload_model: true
 class_name: OnPolicyRunner
@@ -54,7 +54,7 @@ algorithm:
   schedule: adaptive
   gamma: 0.99
   lam: 0.95
-  entropy_coef: 0.002
+  entropy_coef: 0.004
   desired_kl: 0.01
   max_grad_norm: 1.0
   value_loss_coef: 1.0

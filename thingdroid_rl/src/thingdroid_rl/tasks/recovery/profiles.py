@@ -85,6 +85,8 @@ HERMIT_CRAB_RECOVERY_PROFILE = RecoveryProfile(
     target_height=0.144,
     handoff_root_z_min=HANDOFF_ROOT_Z_MIN,
     stillness_min_z=0.120,
+    # Upweight thumb_side (0.34) for narrow 84 mm stance recovery while keeping finger_nose strong.
+    train_bucket_probs=(0.15, 0.17, 0.34, 0.12, 0.22),
     legacy_task_ids=(RECOVERY_LEGACY_TASK_ID,),
 )
 

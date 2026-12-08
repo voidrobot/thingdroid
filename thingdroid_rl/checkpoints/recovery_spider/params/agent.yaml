@@ -1,6 +1,6 @@
 seed: 42
 num_steps_per_env: 24
-max_iterations: 600
+max_iterations: 1000
 obs_groups:
   actor: !!python/tuple
   - actor
@@ -8,13 +8,13 @@ obs_groups:
   - critic
 save_interval: 200
 experiment_name: thingdroid_recovery_spider
-run_name: recovery_spider_ft_v1
+run_name: rec_v2_spider_mid
 logger: tensorboard
 wandb_project: mjlab
 wandb_tags: !!python/tuple []
-resume: true
-load_run: 2026-12-06_13-27-35_recovery_spider_full_v1
-load_checkpoint: model_1999.pt
+resume: false
+load_run: .*
+load_checkpoint: model_.*.pt
 clip_actions: null
 upload_model: true
 class_name: OnPolicyRunner
@@ -54,7 +54,7 @@ algorithm:
   schedule: adaptive
   gamma: 0.99
   lam: 0.95
-  entropy_coef: 0.004
+  entropy_coef: 0.002
   desired_kl: 0.01
   max_grad_norm: 1.0
   value_loss_coef: 1.0

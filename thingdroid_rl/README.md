@@ -26,11 +26,11 @@ thingdroid_rl/
 │   └── tasks/
 │       ├── task_ids.py    # 7개 태스크 ID 리프 모듈 (순환 임포트 방지)
 │       ├── common/        # 공통 환경 빌더, DR, 커리큘럼, WarmStartOnPolicyRunner
-│       ├── locomotion/    # 보행 3종 (hermit_crab, omni.py 기반 spider/crab)
-│       └── recovery/      # RecoveryProfile SSOT 기반 패턴별 복구 3종 및 CEM waypoints/*.npz
-├── scripts/               # eval_checkpoint.py, eval_recovery.py, generate_recovery_waypoints.py 등
+│       ├── locomotion/    # 보행 3종 (profiles/template/xxx_env_cfg/env_cfg 4단 대칭 구조)
+│       └── recovery/      # 복구 3종 (locomotion과 대칭인 4단 구조 + CEM waypoints/*.npz)
+├── scripts/               # eval_checkpoint.py, eval_recovery.py, audit_*_margins.py, generate_* 등
 ├── checkpoints/           # Stage 1 6종 아카이브 (.pt + policy.onnx + params/*.yaml)
-└── tests/                 # 계약·임포트·물리·아카이브 ONNX 추론 테스트 (35 tests)
+└── tests/                 # 계약·임포트·물리·아카이브 ONNX 추론 테스트 (53 tests)
 ```
 
 ---
@@ -40,11 +40,11 @@ thingdroid_rl/
 | 태스크 ID | 역할 / 스탠스 | 아카이브 디렉토리 (`checkpoints/`) | Stage 1 대표 성능 |
 | :--- | :--- | :--- | :--- |
 | `Mjlab-Locomotion-HermitCrab-ThingDroid` | 협폭 고아치 전방향 보행 (`HERMIT_CRAB_HOME_FRAME`, `84 mm`) | `locomotion_hermit_crab/` (`model_3197.pt`) | 전 방향 `fall=0`, `Forward +Y +0.115 m/s`, `Backward -Y -0.108 m/s` (`yaw +1.7°`), `Crab ±X +0.102/-0.104 m/s`, 정지 `dq_rms=0.0071` |
-| `Mjlab-Locomotion-Spider-ThingDroid` | 방사형 전방향 보행 (`SPIDER_HOME_FRAME`) | `locomotion_spider/` (`model_2597.pt`) | 전 방향 `fall=0`, `Forward +Y +0.109 m/s` (`yaw -1.7°`), `Crab ±X ±0.105 m/s` (`|yaw| ≤ 0.4°`), 정지 `dq_rms=0.0041` |
+| `Mjlab-Locomotion-Spider-ThingDroid` | 방사형 전방향 보행 (`SPIDER_HOME_FRAME`) | `locomotion_spider/` (`model_2598.pt`) | 전 방향 `fall=0`, `Forward +Y +0.109 m/s` (`yaw -1.7°`), `Crab ±X ±0.105 m/s` (`|yaw| ≤ 0.4°`), 정지 `dq_rms=0.0041` |
 | `Mjlab-Locomotion-Crab-ThingDroid` | 광폭 횡개방 전방향 보행 (`CRAB_HOME_FRAME`) | `locomotion_crab/` (`model_2597.pt`) | 전 방향 `fall=0`, `Forward +Y +0.110 m/s`, `Crab ±X +0.104/-0.090 m/s`, 정지 `dq_rms=0.0046` (5지 100% 접지) |
-| `Mjlab-Recovery-HermitCrab-ThingDroid` | `HOME_FRAME` 전도 복구 (`Flat` 별칭 호환) | `recovery_hermit_crab/` (`model_1999.pt`) | 5버킷 평균 `91.9~92.5%`, `palm=0` |
-| `Mjlab-Recovery-Spider-ThingDroid` | `SPIDER_HOME_FRAME` 전도 복구 | `recovery_spider/` (`model_2598.pt`) | 5버킷 평균 `81.2%` (`wrist_back 100%`), `palm=0` |
-| `Mjlab-Recovery-Crab-ThingDroid` | `CRAB_HOME_FRAME` 전도 복구 | `recovery_crab/` (`model_1999.pt`) | 5버킷 평균 **`96.2%`**, `dq_rms ≤ 0.010`, `palm=0` |
+| `Mjlab-Recovery-HermitCrab-ThingDroid` | 협폭 고아치 전도 복구 (`HERMIT_CRAB_HOME_FRAME`, `Flat` 별칭 호환) | `recovery_hermit_crab/` (`model_1998.pt`) | 5버킷 평균 **`98.8%`** (`palm`/`pinky`/`thumb`/`wrist` `100.0%`, `finger_nose` `93.8%`, `nan% 0.0%`) |
+| `Mjlab-Recovery-Spider-ThingDroid` | 방사형 전도 복구 (`SPIDER_HOME_FRAME`) | `recovery_spider/` (`model_999.pt`) | 5버킷 평균 **`100.0%`** (5/5 전 버킷 `100.0%`, `q_rms 0.181`, `dq_max 0.002`, `palm 0.00`) |
+| `Mjlab-Recovery-Crab-ThingDroid` | 광폭 횡개방 전도 복구 (`CRAB_HOME_FRAME`) | `recovery_crab/` (`model_999.pt`) | 5버킷 평균 **`98.8%`** (4버킷 `100.0%`, `finger_nose` `93.8%`, `q_rms 0.117`, `dq_max 0.001`) |
 
 ---
 
@@ -82,17 +82,17 @@ THINGDROID_WARM_START=1 uv run --project thingdroid/thingdroid_rl train Mjlab-Lo
 
 # 호스트 모니터 MuJoCo 네이티브 뷰어 재생
 uv run --project thingdroid/thingdroid_rl play Mjlab-Locomotion-Spider-ThingDroid \
-  --checkpoint-file thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_2597.pt \
+  --checkpoint-file thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_2598.pt \
   --viewer native --num-envs 1
 
 # 정량 평가 (보행 9방향 / 복구 5버킷)
 uv run --project thingdroid/thingdroid_rl python thingdroid/thingdroid_rl/scripts/eval_checkpoint.py \
   --task Mjlab-Locomotion-Spider-ThingDroid --target all \
-  --checkpoint thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_2597.pt
+  --checkpoint thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_2598.pt
 
 uv run --project thingdroid/thingdroid_rl python thingdroid/thingdroid_rl/scripts/eval_recovery.py \
-  --task Mjlab-Recovery-Crab-ThingDroid \
-  --checkpoint thingdroid/thingdroid_rl/checkpoints/recovery_crab/model_1999.pt
+  --task crab --seed 0 \
+  --checkpoint thingdroid/thingdroid_rl/checkpoints/recovery_crab/model_999.pt
 
 # 복구 CEM 레퍼런스 웨이포인트 재생성
 uv run --project thingdroid/thingdroid_rl python thingdroid/thingdroid_rl/scripts/generate_recovery_waypoints.py \
