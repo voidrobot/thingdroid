@@ -8,13 +8,13 @@ obs_groups:
   - critic
 save_interval: 200
 experiment_name: thingdroid_spider
-run_name: spider_v25_gate3_bounded
+run_name: ab_pilot_spider_v2_final
 logger: tensorboard
 wandb_project: mjlab
 wandb_tags: !!python/tuple []
 resume: true
-load_run: 2026-12-07_14-56-22_spider_v24_gate2
-load_checkpoint: model_1398.pt
+load_run: 2026-12-08_15-36-25_ab_pilot_spider_v2_mid
+load_checkpoint: model_1399.pt
 clip_actions: null
 upload_model: true
 class_name: OnPolicyRunner

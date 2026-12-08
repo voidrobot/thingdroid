@@ -1,6 +1,6 @@
 seed: 42
 num_steps_per_env: 24
-max_iterations: 600
+max_iterations: 1800
 obs_groups:
   actor: !!python/tuple
   - actor
@@ -8,13 +8,13 @@ obs_groups:
   - critic
 save_interval: 200
 experiment_name: thingdroid_hermit_crab
-run_name: hermit_crab_v2_yaw16_gate6_ext600
+run_name: ab_pilot_hermit_crab_v2_final
 logger: tensorboard
 wandb_project: mjlab
 wandb_tags: !!python/tuple []
 resume: true
-load_run: 2026-12-08_00-28-03_hermit_crab_v2_yaw16_gate6
-load_checkpoint: model_2598.pt
+load_run: 2026-12-08_14-25-04_ab_pilot_hermit_crab_v2_mid
+load_checkpoint: model_1398.pt
 clip_actions: null
 upload_model: true
 class_name: OnPolicyRunner
