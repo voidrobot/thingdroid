@@ -1,0 +1,26 @@
+{
+  "name": "joystick_continuous",
+  "description": "Continuous joystick-like cmd_vel profile covering stand, forward/reverse ramps and reversals, lateral crab, yaw turns, 3-axis omni curves, and stop settling.",
+  "normalized": true,
+  "segments": [
+    {"name": "stand_init",          "duration": 2.0, "start": [ 0.00,  0.00,  0.00], "end": [ 0.00,  0.00,  0.00]},
+    {"name": "fwd_ramp",            "duration": 1.5, "start": [ 0.00,  0.00,  0.00], "end": [ 0.00,  0.85,  0.00]},
+    {"name": "fwd_hold",            "duration": 3.5, "start": [ 0.00,  0.85,  0.00], "end": [ 0.00,  0.85,  0.00]},
+    {"name": "fwd_to_rev_reversal", "duration": 1.5, "start": [ 0.00,  0.85,  0.00], "end": [ 0.00, -0.80,  0.00]},
+    {"name": "rev_hold",            "duration": 3.5, "start": [ 0.00, -0.80,  0.00], "end": [ 0.00, -0.80,  0.00]},
+    {"name": "rev_to_crab_pos",     "duration": 1.5, "start": [ 0.00, -0.80,  0.00], "end": [ 0.85,  0.00,  0.00]},
+    {"name": "crab_pos_hold",       "duration": 3.5, "start": [ 0.85,  0.00,  0.00], "end": [ 0.85,  0.00,  0.00]},
+    {"name": "crab_reversal",       "duration": 1.5, "start": [ 0.85,  0.00,  0.00], "end": [-0.85,  0.00,  0.00]},
+    {"name": "crab_neg_hold",       "duration": 3.5, "start": [-0.85,  0.00,  0.00], "end": [-0.85,  0.00,  0.00]},
+    {"name": "crab_to_yaw_pos",     "duration": 1.5, "start": [-0.85,  0.00,  0.00], "end": [ 0.00,  0.00,  0.80]},
+    {"name": "yaw_pos_hold",        "duration": 3.5, "start": [ 0.00,  0.00,  0.80], "end": [ 0.00,  0.00,  0.80]},
+    {"name": "yaw_reversal",        "duration": 1.5, "start": [ 0.00,  0.00,  0.80], "end": [ 0.00,  0.00, -0.80]},
+    {"name": "yaw_neg_hold",        "duration": 3.5, "start": [ 0.00,  0.00, -0.80], "end": [ 0.00,  0.00, -0.80]},
+    {"name": "yaw_to_omni_ccw",     "duration": 1.5, "start": [ 0.00,  0.00, -0.80], "end": [ 0.55,  0.65,  0.55]},
+    {"name": "omni_ccw_hold",       "duration": 4.0, "start": [ 0.55,  0.65,  0.55], "end": [ 0.55,  0.65,  0.55]},
+    {"name": "omni_reversal",       "duration": 1.5, "start": [ 0.55,  0.65,  0.55], "end": [-0.55, -0.55, -0.55]},
+    {"name": "omni_cw_hold",        "duration": 4.0, "start": [-0.55, -0.55, -0.55], "end": [-0.55, -0.55, -0.55]},
+    {"name": "decel_to_stop",       "duration": 1.0, "start": [-0.55, -0.55, -0.55], "end": [ 0.00,  0.00,  0.00]},
+    {"name": "stand_settle",        "duration": 3.0, "start": [ 0.00,  0.00,  0.00], "end": [ 0.00,  0.00,  0.00]}
+  ]
+}

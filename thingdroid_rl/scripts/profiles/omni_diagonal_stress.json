@@ -1,0 +1,26 @@
+{
+  "name": "omni_diagonal_stress",
+  "description": "Dedicated 4-quadrant diagonal (vx+vy) and 3-axis combined curve (vx+vy+wz) joystick stress test.",
+  "normalized": true,
+  "segments": [
+    {"name": "stand_init",       "duration": 1.5, "start": [ 0.00,  0.00,  0.00], "end": [ 0.00,  0.00,  0.00]},
+    {"name": "ramp_diag_fr",     "duration": 1.0, "start": [ 0.00,  0.00,  0.00], "end": [ 0.65,  0.65,  0.00]},
+    {"name": "diag_fwd_right",   "duration": 4.0, "start": [ 0.65,  0.65,  0.00], "end": [ 0.65,  0.65,  0.00]},
+    {"name": "trans_fr_to_fl",   "duration": 1.5, "start": [ 0.65,  0.65,  0.00], "end": [-0.65,  0.65,  0.00]},
+    {"name": "diag_fwd_left",    "duration": 4.0, "start": [-0.65,  0.65,  0.00], "end": [-0.65,  0.65,  0.00]},
+    {"name": "trans_fl_to_br",   "duration": 1.5, "start": [-0.65,  0.65,  0.00], "end": [ 0.65, -0.65,  0.00]},
+    {"name": "diag_bwd_right",   "duration": 4.0, "start": [ 0.65, -0.65,  0.00], "end": [ 0.65, -0.65,  0.00]},
+    {"name": "trans_br_to_bl",   "duration": 1.5, "start": [ 0.65, -0.65,  0.00], "end": [-0.65, -0.65,  0.00]},
+    {"name": "diag_bwd_left",    "duration": 4.0, "start": [-0.65, -0.65,  0.00], "end": [-0.65, -0.65,  0.00]},
+    {"name": "trans_to_omni1",   "duration": 1.5, "start": [-0.65, -0.65,  0.00], "end": [ 0.55,  0.65,  0.60]},
+    {"name": "omni_fr_ccw",      "duration": 4.5, "start": [ 0.55,  0.65,  0.60], "end": [ 0.55,  0.65,  0.60]},
+    {"name": "trans_to_omni2",   "duration": 1.5, "start": [ 0.55,  0.65,  0.60], "end": [ 0.55,  0.65, -0.60]},
+    {"name": "omni_fr_cw",       "duration": 4.5, "start": [ 0.55,  0.65, -0.60], "end": [ 0.55,  0.65, -0.60]},
+    {"name": "trans_to_omni3",   "duration": 1.5, "start": [ 0.55,  0.65, -0.60], "end": [-0.55,  0.65,  0.60]},
+    {"name": "omni_fl_ccw",      "duration": 4.5, "start": [-0.55,  0.65,  0.60], "end": [-0.55,  0.65,  0.60]},
+    {"name": "trans_to_omni4",   "duration": 1.5, "start": [-0.55,  0.65,  0.60], "end": [-0.55, -0.60, -0.60]},
+    {"name": "omni_bl_cw",       "duration": 4.5, "start": [-0.55, -0.60, -0.60], "end": [-0.55, -0.60, -0.60]},
+    {"name": "decel_to_stop",    "duration": 1.0, "start": [-0.55, -0.60, -0.60], "end": [ 0.00,  0.00,  0.00]},
+    {"name": "stand_settle",     "duration": 2.0, "start": [ 0.00,  0.00,  0.00], "end": [ 0.00,  0.00,  0.00]}
+  ]
+}
