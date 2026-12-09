@@ -267,4 +267,20 @@ mod tests {
         let st2 = det.update(0.08, GaitMode::Spider, [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], 2);
         assert!(st2.fallen);
     }
+
+    #[test]
+    fn thing_stance_upright_and_tilted_detection() {
+        use thingdroid_core::stance::THING_GRAV;
+        let mut det = FallDetector::new(default_cfg());
+        for seq in 0..25 {
+            let st = det.update(0.02, GaitMode::Thing, THING_GRAV, [0.0; 3], seq);
+            assert!(!st.fallen);
+            assert!((st.cos_g - 1.0).abs() < 1e-5);
+        }
+        let mut st = det.update(0.02, GaitMode::Thing, [1.0, 0.0, 0.0], [1.5, 0.0, 0.0], 25);
+        for seq in 26..=35 {
+            st = det.update(0.02, GaitMode::Thing, [1.0, 0.0, 0.0], [1.5, 0.0, 0.0], seq);
+        }
+        assert!(st.fallen);
+    }
 }

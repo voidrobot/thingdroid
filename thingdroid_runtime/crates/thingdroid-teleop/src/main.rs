@@ -121,7 +121,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let vel_pub = session.declare_publisher(KEY_CMD_VEL).await?;
     let mode_pub = session.declare_publisher(KEY_CMD_MODE).await?;
     let shutdown = Arc::new(AtomicBool::new(false));
-    let (gait_tx, gait_rx) = watch::channel(GaitMode::Spider);
+    let (gait_tx, _gait_rx) = watch::channel(GaitMode::Thing);
 
     // Track robot gait and print telemetry updates periodically.
     {
@@ -158,7 +158,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     match args.input {
         InputMode::Keyboard => run_keyboard(&vel_pub, &mode_pub).await?,
-        InputMode::Xbox => run_xbox(&vel_pub, &mode_pub, gait_rx).await?,
+        InputMode::Xbox => run_xbox(&vel_pub, &mode_pub).await?,
     }
 
     shutdown.store(true, Ordering::Relaxed);
@@ -180,7 +180,7 @@ async fn run_keyboard(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!(
         "\r\nKeyboard Teleop: [W/S]=vy  [A/D]=vx  [Q/E]=wz  [Space]=stop  [Enter]=Stand\r\n\
-         [1]=HermitCrab  [2]=Spider  [3]=Crab  [R]=Recover  [L]=Limp  [Esc]=E-Stop  [Backspace]=ResetFault  [Ctrl-C]=Quit\r\n"
+         [1]=HermitCrab  [2]=Spider  [3]=Crab  [4]=Thing  [R]=Recover  [L]=Limp  [Esc]=E-Stop  [Backspace]=ResetFault  [Ctrl-C]=Quit\r\n"
     );
     let _guard = RawModeGuard::enter()?;
     run_keyboard_loop(vel_pub, mode_pub).await
@@ -240,6 +240,15 @@ async fn run_keyboard_loop(
                     )
                     .await?;
                 }
+                KeyCode::Char('4') => {
+                    publish_mode(
+                        mode_pub,
+                        ModeCommand::SetGait {
+                            gait: GaitMode::Thing,
+                        },
+                    )
+                    .await?;
+                }
                 KeyCode::Char('r' | 'R') => publish_mode(mode_pub, ModeCommand::Recover).await?,
                 KeyCode::Char('l' | 'L') => publish_mode(mode_pub, ModeCommand::Limp).await?,
                 KeyCode::Esc => publish_mode(mode_pub, ModeCommand::EStop).await?,
@@ -257,11 +266,10 @@ async fn run_keyboard_loop(
 async fn run_xbox(
     vel_pub: &zenoh::pubsub::Publisher<'_>,
     mode_pub: &zenoh::pubsub::Publisher<'_>,
-    gait_rx: watch::Receiver<GaitMode>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut gilrs = Gilrs::new().map_err(|e| format!("gilrs init failed: {e}"))?;
     info!(
-        "Xbox Teleop active: L-Stick=vx/vy, R-Stick-X=wz, A=Stand, B=Limp, X=Recover, Y=CycleGait, LB+RB=EStop, Start=ResetFault"
+        "Xbox Teleop active: L-Stick=vx/vy, R-Stick-X=wz, A=Thing, B=Spider, X=Crab, Y=HermitCrab, DPadUp=Stand, DPadDown=Limp, DPadLeft=Recover, LB+RB=EStop, Start=ResetFault"
     );
 
     let mut cmd = CmdVel::default();
@@ -288,17 +296,49 @@ async fn run_xbox(
                     cmd.wz = -apply_deadzone(v) * MAX_WZ;
                 }
                 EventType::ButtonPressed(Button::South, _) => {
-                    publish_mode(mode_pub, ModeCommand::Stand).await?;
+                    publish_mode(
+                        mode_pub,
+                        ModeCommand::SetGait {
+                            gait: GaitMode::Thing,
+                        },
+                    )
+                    .await?;
                 }
                 EventType::ButtonPressed(Button::East, _) => {
-                    publish_mode(mode_pub, ModeCommand::Limp).await?;
+                    publish_mode(
+                        mode_pub,
+                        ModeCommand::SetGait {
+                            gait: GaitMode::Spider,
+                        },
+                    )
+                    .await?;
                 }
                 EventType::ButtonPressed(Button::West, _) => {
-                    publish_mode(mode_pub, ModeCommand::Recover).await?;
+                    publish_mode(
+                        mode_pub,
+                        ModeCommand::SetGait {
+                            gait: GaitMode::Crab,
+                        },
+                    )
+                    .await?;
                 }
                 EventType::ButtonPressed(Button::North, _) => {
-                    let next = (*gait_rx.borrow()).next();
-                    publish_mode(mode_pub, ModeCommand::SetGait { gait: next }).await?;
+                    publish_mode(
+                        mode_pub,
+                        ModeCommand::SetGait {
+                            gait: GaitMode::HermitCrab,
+                        },
+                    )
+                    .await?;
+                }
+                EventType::ButtonPressed(Button::DPadUp, _) => {
+                    publish_mode(mode_pub, ModeCommand::Stand).await?;
+                }
+                EventType::ButtonPressed(Button::DPadDown, _) => {
+                    publish_mode(mode_pub, ModeCommand::Limp).await?;
+                }
+                EventType::ButtonPressed(Button::DPadLeft, _) => {
+                    publish_mode(mode_pub, ModeCommand::Recover).await?;
                 }
                 EventType::ButtonPressed(Button::Start, _) => {
                     publish_mode(mode_pub, ModeCommand::ResetFault).await?;

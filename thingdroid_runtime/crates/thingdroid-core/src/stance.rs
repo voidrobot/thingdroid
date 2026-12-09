@@ -5,6 +5,14 @@ use thingdroid_ipc::{GaitMode, NUM_JOINTS};
 pub const LOCOMOTION_ACTION_SCALE: f64 = 0.5;
 pub const RECOVERY_ACTION_SCALE: f64 = 1.5;
 pub const GAIT_FREQ_HZ: f64 = 1.2;
+pub const THING_GAIT_FREQ_HZ: f64 = 1.55;
+
+pub fn gait_freq_hz(gait: GaitMode) -> f64 {
+    match gait {
+        GaitMode::Thing => THING_GAIT_FREQ_HZ,
+        GaitMode::HermitCrab | GaitMode::Spider | GaitMode::Crab => GAIT_FREQ_HZ,
+    }
+}
 
 /// Physical 20-DOF joint lower/upper limits (rad) from `thingdroid_right.xml`.
 pub const Q_MIN: [f64; NUM_JOINTS] = [
@@ -19,6 +27,7 @@ pub const Q_MAX: [f64; NUM_JOINTS] = [
 ];
 
 /// `HERMIT_CRAB_HOME_FRAME` (narrow 84 mm high-arch differential-drive stance).
+#[allow(clippy::approx_constant)]
 pub const HERMIT_CRAB_Q: [f64; NUM_JOINTS] = [
     0.9993, -0.8428, 0.7071, 0.2876, -0.2088, 0.9679, 0.5882, 0.3135, -0.2738, 0.3532, 0.8248,
     0.6908, -0.5584, 0.4798, 0.8143, 0.6385, -0.4752, 1.1099, 0.5918, 0.2738,
@@ -39,6 +48,13 @@ pub const CRAB_Q: [f64; NUM_JOINTS] = [
 ];
 pub const CRAB_GRAV: [f64; 3] = [0.095859, 0.477203, -0.873549];
 
+/// `THING_HOME_FRAME` v3 (upright 159 mm evenly-spaced extended-finger stance — default).
+pub const THING_Q: [f64; NUM_JOINTS] = [
+    1.2384, -1.0480, 0.4510, 0.0277, 0.3475, 0.1929, 0.4869, 0.4306, 0.0321, 0.1500, 0.2202,
+    0.1597, -0.2371, 0.1500, 0.3287, 0.4385, -0.4474, 0.3579, 0.4164, 0.2635,
+];
+pub const THING_GRAV: [f64; 3] = [0.023204, 0.505932, -0.862261];
+
 /// Flat palm-down initial pose (all fingers spread at q = 0).
 pub const FLAT_PALM_Q: [f64; NUM_JOINTS] = [0.0; NUM_JOINTS];
 
@@ -47,6 +63,7 @@ pub fn default_joint_pos(gait: GaitMode) -> &'static [f64; NUM_JOINTS] {
         GaitMode::HermitCrab => &HERMIT_CRAB_Q,
         GaitMode::Spider => &SPIDER_Q,
         GaitMode::Crab => &CRAB_Q,
+        GaitMode::Thing => &THING_Q,
     }
 }
 
@@ -55,6 +72,7 @@ pub fn target_projected_gravity(gait: GaitMode) -> [f64; 3] {
         GaitMode::HermitCrab => HERMIT_CRAB_GRAV,
         GaitMode::Spider => SPIDER_GRAV,
         GaitMode::Crab => CRAB_GRAV,
+        GaitMode::Thing => THING_GRAV,
     }
 }
 

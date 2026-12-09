@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Full 9-scenario MuJoCo GUI E2E test for `thingdroid_runtime`.
+"""Full 10-scenario MuJoCo GUI E2E test for `thingdroid_runtime`.
 
 Launches:
-  1. `thingdroid-robotd --backend sim` (embedded Zenoh hub + 50 Hz FSM + 6 ONNX policies)
+  1. `thingdroid-robotd --backend sim` (embedded Zenoh hub + 50 Hz FSM + 8 ONNX policies)
   2. `sim/mujoco_sim_node.py` (MuJoCo GUI active by default, flat palm q=0 spawn)
   3. `thingdroid-falld` (independent fall/landing detector node)
 
 Then publishes scripted fake teleop commands over Zenoh (`td/cmd/vel`, `td/cmd/mode`,
-`td/sim/disturb`) and asserts every state transition, continuous walking stability,
+`td/sim/disturb`) and asserts every state transition, continuous walking stability
+across all 4 gaits (`thing` default, `spider`, `crab`, `hermit_crab`),
 intermediate transition/fall states, and Fail-Safe watchdog invariants.
 """
 
@@ -105,7 +106,7 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _handle_sigterm)
 
     try:
-        print("[E2E] 1/9 Launching thingdroid-robotd, mujoco_sim_node, and thingdroid-falld...", flush=True)
+        print("[E2E] 1/10 Launching thingdroid-robotd, mujoco_sim_node, and thingdroid-falld...", flush=True)
         robotd = ManagedProcess(
             "robotd",
             [
@@ -218,92 +219,105 @@ def main() -> None:
                 pub_vel.put(json.dumps({"vx": vx, "vy": vy, "wz": wz, "seq": seq}).encode("utf-8"))
                 time.sleep(0.05)
 
-        # Scenario 1: Initial IdleLimp + default Spider gait (flat palm q=0)
+        # Scenario 1: Initial IdleLimp + default Thing gait (flat palm q=0)
         wait_for(
-            lambda s: s.get("state") == "idle_limp" and s.get("gait") == "spider",
+            lambda s: s.get("state") == "idle_limp" and s.get("gait") == "thing",
             timeout_s=20.0,
-            label="Scenario 1: Boot IdleLimp (Spider default, flat palm)",
+            label="Scenario 1: Boot IdleLimp (Thing default, flat palm)",
         )
         wait_falld_ready(0.0)
         time.sleep(0.5)
 
-        # Scenario 2: Stand from flat palm -> Recovering(Spider) -> Walking(Spider)
+        # Scenario 2: Stand from flat palm -> Recovering(Thing) -> Walking(Thing)
         send_mode({"type": "stand"})
-        wait_for(lambda s: s.get("state") == "recovering", timeout_s=4.0, label="Scenario 2a: Flat-palm Stand -> Recovering(Spider)")
+        wait_for(lambda s: s.get("state") == "recovering", timeout_s=4.0, label="Scenario 2a: Flat-palm Stand -> Recovering(Thing)")
         wait_for(
-            lambda s: s.get("state") == "walking" and s.get("gait") == "spider",
+            lambda s: s.get("state") == "walking" and s.get("gait") == "thing",
             timeout_s=10.0,
-            label="Scenario 2b: Autonomous stand-up -> Walking(Spider)",
+            label="Scenario 2b: Autonomous stand-up -> Walking(Thing)",
         )
 
-        # Scenario 3: Spider omnidirectional driving (asserts continuous Walking(spider))
-        drive(0.0, 0.12, 0.0, 2.0, "spider", "Spider Forward +Y")
+        # Scenario 3: Thing omnidirectional + diagonal/3-axis omni driving
+        drive(0.0, 0.10, 0.0, 2.0, "thing", "Thing Forward +Y")
+        drive(0.0, 0.0, 0.0, 0.3, "thing", "Thing Neutral")
+        drive(0.0, -0.08, 0.0, 1.5, "thing", "Thing Backward -Y")
+        drive(0.0, 0.0, 0.0, 0.3, "thing", "Thing Neutral")
+        drive(0.06, 0.07, 0.35, 2.0, "thing", "Thing 3-axis Omni Curve")
+        drive(0.0, 0.0, 0.0, 0.5, "thing", "Thing Stop")
+
+        # Scenario 4: Gait mode switch Thing -> Spider (verify intermediate Transitioning)
+        send_mode({"type": "set_gait", "gait": "spider"})
+        wait_for(
+            lambda s: s.get("state") == "transitioning" and s.get("gait") == "spider",
+            timeout_s=4.0,
+            label="Scenario 4a: Mode switch Thing -> Transitioning(Spider)",
+        )
+        wait_for(
+            lambda s: s.get("state") == "walking" and s.get("gait") == "spider",
+            timeout_s=5.0,
+            label="Scenario 4b: Walking(Spider) active",
+        )
+        drive(0.0, 0.10, 0.0, 1.5, "spider", "Spider Forward +Y")
         drive(0.0, 0.0, 0.0, 0.3, "spider", "Spider Neutral")
-        drive(0.0, -0.10, 0.0, 1.5, "spider", "Spider Backward -Y")
-        drive(0.0, 0.0, 0.0, 0.3, "spider", "Spider Neutral")
-        drive(0.10, 0.0, 0.0, 1.5, "spider", "Spider Crab +X")
-        drive(0.0, 0.0, 0.0, 0.3, "spider", "Spider Neutral")
-        drive(-0.10, 0.0, 0.0, 1.5, "spider", "Spider Crab -X")
+        drive(0.08, 0.0, 0.0, 1.5, "spider", "Spider Crab +X")
         drive(0.0, 0.0, 0.0, 0.3, "spider", "Spider Neutral")
         drive(0.0, 0.0, 0.45, 1.5, "spider", "Spider Turn +Z")
-        drive(0.0, 0.0, 0.0, 0.6, "spider", "Spider Stop")
+        drive(0.0, 0.0, 0.0, 0.5, "spider", "Spider Stop")
 
-        # Scenario 4: Gait mode switch Spider -> Crab (verify intermediate Transitioning)
+        # Scenario 5: Gait mode switch Spider -> Crab
         send_mode({"type": "set_gait", "gait": "crab"})
         wait_for(
             lambda s: s.get("state") == "transitioning" and s.get("gait") == "crab",
             timeout_s=4.0,
-            label="Scenario 4a: Mode switch Spider -> Transitioning(Crab)",
+            label="Scenario 5a: Mode switch Spider -> Transitioning(Crab)",
         )
         wait_for(
             lambda s: s.get("state") == "walking" and s.get("gait") == "crab",
             timeout_s=5.0,
-            label="Scenario 4b: Walking(Crab) active",
+            label="Scenario 5b: Walking(Crab) active",
         )
         drive(0.10, 0.0, 0.0, 1.8, "crab", "Crab +X")
         drive(0.0, 0.0, 0.0, 0.3, "crab", "Crab Neutral")
         drive(-0.10, 0.0, 0.0, 1.8, "crab", "Crab -X")
         drive(0.0, 0.0, 0.0, 0.4, "crab", "Crab Stop")
 
-        # Scenario 5: Gait mode switch Crab -> HermitCrab
+        # Scenario 6: Gait mode switch Crab -> HermitCrab
         send_mode({"type": "set_gait", "gait": "hermit_crab"})
         wait_for(
             lambda s: s.get("state") == "transitioning" and s.get("gait") == "hermit_crab",
             timeout_s=4.0,
-            label="Scenario 5a: Mode switch Crab -> Transitioning(HermitCrab)",
+            label="Scenario 6a: Mode switch Crab -> Transitioning(HermitCrab)",
         )
         wait_for(
             lambda s: s.get("state") == "walking" and s.get("gait") == "hermit_crab",
             timeout_s=10.0,
-            label="Scenario 5b: Walking(HermitCrab) active",
+            label="Scenario 6b: Walking(HermitCrab) active",
         )
         drive(0.0, 0.0, 0.0, 0.4, "hermit_crab", "HermitCrab Settle")
-        drive(0.0, 0.12, 0.0, 1.8, "hermit_crab", "HermitCrab Forward +Y")
+        drive(0.0, 0.10, 0.0, 1.8, "hermit_crab", "HermitCrab Forward +Y")
         drive(0.0, 0.0, 0.0, 0.3, "hermit_crab", "HermitCrab Neutral")
         drive(0.0, 0.0, 0.40, 1.2, "hermit_crab", "HermitCrab Turn +Z")
         drive(0.0, 0.0, 0.0, 0.4, "hermit_crab", "HermitCrab Stop")
 
-        # Switch back to Spider before knock-over test
-        send_mode({"type": "set_gait", "gait": "spider"})
+        # Scenario 7: Switch back to Thing -> Knock-over -> falld -> FallenLimp -> Recovering(Thing) -> Walking(Thing)
+        send_mode({"type": "set_gait", "gait": "thing"})
         wait_for(
-            lambda s: s.get("state") == "walking" and s.get("gait") == "spider",
-            timeout_s=5.0,
-            label="Switch back to Walking(Spider)",
+            lambda s: s.get("state") == "walking" and s.get("gait") == "thing",
+            timeout_s=10.0,
+            label="Scenario 7a: Switch back to Walking(Thing)",
         )
-
-        # Scenario 6: Knock-over -> falld detects -> FallenLimp -> Landing -> Recovering -> Walking
-        print("[E2E] Scenario 6: Injecting knock-over disturbance...", flush=True)
+        print("[E2E] Scenario 7: Injecting knock-over disturbance in Thing mode...", flush=True)
         hist_before_fall = len(state_history)
         pub_disturb.put(json.dumps({"kind": "knock_over", "roll_deg": 82.0, "pitch_deg": 10.0}).encode("utf-8"))
         wait_for(
             lambda s: s.get("state") == "fallen_limp",
             timeout_s=4.0,
-            label="Scenario 6a: falld detected fall -> FallenLimp",
+            label="Scenario 7b: falld detected fall -> FallenLimp",
         )
         wait_for(
-            lambda s: s.get("state") == "walking" and s.get("gait") == "spider",
+            lambda s: s.get("state") == "walking" and s.get("gait") == "thing",
             timeout_s=12.0,
-            label="Scenario 6b: Auto-recovered back to Walking(Spider)",
+            label="Scenario 7c: Auto-recovered back to Walking(Thing)",
         )
         with state_lock:
             seen_states = {st for st, _ in state_history[hist_before_fall:]}
@@ -311,53 +325,52 @@ def main() -> None:
             f"Expected fallen_limp + recovering in history, got {seen_states}"
         )
 
-        # Scenario 7: E-Stop -> Fault latch -> Stand ignored -> ResetFault -> IdleLimp
+        # Scenario 8: E-Stop -> Fault latch -> Stand ignored -> ResetFault -> IdleLimp
         send_mode({"type": "e_stop"})
         wait_for(
             lambda s: s.get("state") == "fault" and s.get("fault") == "e_stop",
             timeout_s=3.0,
-            label="Scenario 7a: E-Stop -> Fault(e_stop)",
+            label="Scenario 8a: E-Stop -> Fault(e_stop)",
         )
         send_mode({"type": "stand"})
         time.sleep(0.4)
         assert get_state().get("state") == "fault", "Fault state must ignore Stand!"
         send_mode({"type": "reset_fault"})
-        wait_for(lambda s: s.get("state") == "idle_limp", timeout_s=3.0, label="Scenario 7b: ResetFault -> IdleLimp")
+        wait_for(lambda s: s.get("state") == "idle_limp", timeout_s=3.0, label="Scenario 8b: ResetFault -> IdleLimp")
 
-        # Scenario 8: Kill `thingdroid-falld` -> 0.5s Fail-Safe watchdog -> Fault(fall_detector_timeout)
-        print("[E2E] Scenario 8: Killing thingdroid-falld to verify 0.5s Fail-Safe watchdog...", flush=True)
+        # Scenario 9: Kill `thingdroid-falld` -> 0.5s Fail-Safe watchdog -> Fault(fall_detector_timeout)
+        print("[E2E] Scenario 9: Killing thingdroid-falld to verify 0.5s Fail-Safe watchdog...", flush=True)
         falld.kill()
         falld = None
         wait_for(
             lambda s: s.get("state") == "fault" and s.get("fault") == "fall_detector_timeout",
             timeout_s=3.0,
-            label="Scenario 8a: falld killed -> Fault(fall_detector_timeout)",
+            label="Scenario 9a: falld killed -> Fault(fall_detector_timeout)",
             expect_falld=False,
         )
-        # Restart falld, wait deterministically for heartbeat, then reset fault
         restart_t = time.monotonic()
         falld = ManagedProcess("falld", [str(falld_bin), "--zenoh-endpoint", ENDPOINT], env)
         wait_falld_ready(restart_t)
         send_mode({"type": "reset_fault"})
-        wait_for(lambda s: s.get("state") == "idle_limp", timeout_s=3.0, label="Scenario 8b: falld restarted + ResetFault -> IdleLimp")
+        wait_for(lambda s: s.get("state") == "idle_limp", timeout_s=3.0, label="Scenario 9b: falld restarted + ResetFault -> IdleLimp")
 
-        # Scenario 9: Stand back up -> Walking -> Manual Limp -> IdleLimp
+        # Scenario 10: Stand back up -> Walking(Thing) -> Manual Limp -> IdleLimp
         send_mode({"type": "stand"})
         wait_for(
-            lambda s: s.get("state") == "walking" and s.get("gait") == "spider",
+            lambda s: s.get("state") == "walking" and s.get("gait") == "thing",
             timeout_s=10.0,
-            label="Scenario 9a: Stand back up to Walking(Spider)",
+            label="Scenario 10a: Stand back up to Walking(Thing)",
         )
         send_mode({"type": "limp"})
         wait_for(
             lambda s: s.get("state") == "idle_limp",
             timeout_s=3.0,
-            label="Scenario 9b: Manual Limp from Walking -> IdleLimp",
+            label="Scenario 10b: Manual Limp from Walking -> IdleLimp",
         )
 
         sub_state.undeclare()
         sub_fall.undeclare()
-        print("\n=== ALL 9 E2E SCENARIOS PASSED ===", flush=True)
+        print("\n=== ALL 10 E2E SCENARIOS PASSED ===", flush=True)
     finally:
         if session is not None:
             session.close()

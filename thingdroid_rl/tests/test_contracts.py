@@ -18,6 +18,7 @@ from thingdroid_rl.tasks.locomotion import (
     GAIT_DIRECTIONS,
     HERMIT_CRAB_PROFILE,
     SPIDER_PROFILE,
+    THING_PROFILE,
     get_hermit_crab_reference_gait,
     load_cem_reference_gait,
     make_hermit_crab_env_cfg,
@@ -159,6 +160,7 @@ def test_python_rust_runtime_stance_and_policy_parity() -> None:
 
     assert _const_float(stance_text, "LOCOMOTION_ACTION_SCALE") == pytest.approx(0.5)
     assert _const_float(stance_text, "GAIT_FREQ_HZ") == pytest.approx(SPIDER_PROFILE.gait_freq)
+    assert _const_float(stance_text, "THING_GAIT_FREQ_HZ") == pytest.approx(THING_PROFILE.gait_freq)
     assert _const_usize(policy_text, "LOCOMOTION_OBS_DIM") == 71
     assert _const_usize(policy_text, "RECOVERY_OBS_DIM") == 66
     assert _const_float(policy_text, "STANDING_LIN_THRESH") == pytest.approx(0.02)
@@ -169,6 +171,7 @@ def test_python_rust_runtime_stance_and_policy_parity() -> None:
         ("HERMIT_CRAB_Q", HERMIT_CRAB_PROFILE),
         ("SPIDER_Q", SPIDER_PROFILE),
         ("CRAB_Q", CRAB_PROFILE),
+        ("THING_Q", THING_PROFILE),
     ):
         rust_q = _const_array20(stance_text, rust_name)
         py_q = [float(prof.home_frame.joint_pos[jn]) for jn in joint_names]

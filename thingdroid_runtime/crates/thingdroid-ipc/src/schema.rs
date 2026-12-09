@@ -20,19 +20,21 @@ pub const KEY_SIM_DISTURB: &str = "td/sim/disturb";
 #[serde(rename_all = "snake_case")]
 pub enum GaitMode {
     HermitCrab,
-    #[default]
     Spider,
     Crab,
+    #[default]
+    Thing,
 }
 
 impl GaitMode {
-    pub const ALL: [Self; 3] = [Self::HermitCrab, Self::Spider, Self::Crab];
+    pub const ALL: [Self; 4] = [Self::HermitCrab, Self::Spider, Self::Crab, Self::Thing];
 
     pub fn next(self) -> Self {
         match self {
+            Self::Thing => Self::Spider,
             Self::Spider => Self::Crab,
             Self::Crab => Self::HermitCrab,
-            Self::HermitCrab => Self::Spider,
+            Self::HermitCrab => Self::Thing,
         }
     }
 
@@ -41,6 +43,7 @@ impl GaitMode {
             Self::HermitCrab => "hermit_crab",
             Self::Spider => "spider",
             Self::Crab => "crab",
+            Self::Thing => "thing",
         }
     }
 }
@@ -169,16 +172,17 @@ mod tests {
 
     #[test]
     fn gait_mode_cycle_and_serde_tags() {
-        assert_eq!(GaitMode::default(), GaitMode::Spider);
+        assert_eq!(GaitMode::default(), GaitMode::Thing);
+        assert_eq!(GaitMode::Thing.next(), GaitMode::Spider);
         assert_eq!(GaitMode::Spider.next(), GaitMode::Crab);
         assert_eq!(GaitMode::Crab.next(), GaitMode::HermitCrab);
-        assert_eq!(GaitMode::HermitCrab.next(), GaitMode::Spider);
+        assert_eq!(GaitMode::HermitCrab.next(), GaitMode::Thing);
 
         let cmd = ModeCommand::SetGait {
-            gait: GaitMode::Crab,
+            gait: GaitMode::Thing,
         };
         let raw = serde_json::to_string(&cmd).unwrap();
-        assert_eq!(raw, r#"{"type":"set_gait","gait":"crab"}"#);
+        assert_eq!(raw, r#"{"type":"set_gait","gait":"thing"}"#);
         assert_eq!(serde_json::from_str::<ModeCommand>(&raw).unwrap(), cmd);
 
         let d = SimDisturbCmd::ResetFlatPalm;

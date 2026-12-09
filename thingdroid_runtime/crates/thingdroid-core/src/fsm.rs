@@ -7,7 +7,7 @@ use thingdroid_ipc::{CmdVel, FallStatus, GaitMode, ModeCommand, NUM_JOINTS, Stat
 
 use crate::hal::{ActuatorCmd, SensorFrame};
 use crate::policy::PolicyEvaluator;
-use crate::stance::{FLAT_PALM_Q, GAIT_FREQ_HZ, SPIDER_Q, default_joint_pos, gravity_cos_sim};
+use crate::stance::{FLAT_PALM_Q, SPIDER_Q, default_joint_pos, gait_freq_hz, gravity_cos_sim};
 
 pub const RAMP_DURATION_S: f64 = 1.5;
 pub const RECOVERY_TIMEOUT_S: f64 = 6.0;
@@ -93,7 +93,7 @@ pub struct FsmConfig {
 impl Default for FsmConfig {
     fn default() -> Self {
         Self {
-            default_gait: GaitMode::Spider,
+            default_gait: GaitMode::Thing,
             auto_recover: true,
             kp: 600,
             max_current_a: 0.80,
@@ -307,7 +307,7 @@ impl StateMachine {
             return self.limp_cmd(ctx.sensors.positions);
         }
 
-        let next_phase = (phase_rad + TAU * GAIT_FREQ_HZ * ctx.dt_s) % TAU;
+        let next_phase = (phase_rad + TAU * gait_freq_hz(gait) * ctx.dt_s) % TAU;
         match policies.infer_locomotion(
             gait,
             ctx.sensors,
@@ -594,7 +594,7 @@ mod tests {
     use super::*;
     use crate::hal::{FakeHal, RealHandHal, RobotHal};
     use crate::policy::ZeroPolicyEvaluator;
-    use crate::stance::{SPIDER_GRAV, SPIDER_Q};
+    use crate::stance::{SPIDER_GRAV, SPIDER_Q, THING_GRAV, THING_Q};
 
     fn ok_fall() -> Option<FallStatus> {
         Some(FallStatus {
@@ -616,11 +616,21 @@ mod tests {
         }
     }
 
+    fn upright_thing() -> SensorFrame {
+        SensorFrame {
+            positions: THING_Q,
+            velocities: [0.0; NUM_JOINTS],
+            gyro: [0.0; 3],
+            projected_gravity: THING_GRAV,
+            fault_flags: 0,
+        }
+    }
+
     #[test]
-    fn default_gait_is_spider_and_flat_palm_stand_uses_recovery() {
+    fn default_gait_is_thing_and_flat_palm_stand_uses_recovery() {
         let mut fsm = StateMachine::new(FsmConfig::default());
         assert_eq!(fsm.state_name(), StateName::IdleLimp);
-        assert_eq!(fsm.gait(), GaitMode::Spider);
+        assert_eq!(fsm.gait(), GaitMode::Thing);
 
         let mut hal = FakeHal::flat_palm();
         let mut pol = ZeroPolicyEvaluator;
@@ -638,9 +648,9 @@ mod tests {
             &mut pol,
         );
         assert_eq!(fsm.state_name(), StateName::Recovering);
-        assert_eq!(fsm.gait(), GaitMode::Spider);
+        assert_eq!(fsm.gait(), GaitMode::Thing);
 
-        let upright_sensors = upright_spider();
+        let upright_sensors = upright_thing();
         for _ in 0..30 {
             let _ = fsm.tick(
                 dt,
@@ -652,7 +662,7 @@ mod tests {
             );
         }
         assert_eq!(fsm.state_name(), StateName::Walking);
-        assert_eq!(fsm.gait(), GaitMode::Spider);
+        assert_eq!(fsm.gait(), GaitMode::Thing);
     }
 
     #[test]
@@ -660,7 +670,7 @@ mod tests {
         let mut fsm = StateMachine::new(FsmConfig::default());
         let mut pol = ZeroPolicyEvaluator;
         let dt = Duration::from_millis(20);
-        let upright = upright_spider();
+        let upright = upright_thing();
 
         let _ = fsm.tick(
             dt,
@@ -676,6 +686,7 @@ mod tests {
         }
         assert_eq!(fsm.state_name(), StateName::Walking);
 
+        // Thing -> Crab routes via_spider=true (2.0s = 100 ticks at 20 ms)
         let _ = fsm.tick(
             dt,
             &upright,
@@ -687,8 +698,16 @@ mod tests {
             &mut pol,
         );
         assert_eq!(fsm.state_name(), StateName::Transitioning);
+        assert!(matches!(
+            fsm.state(),
+            RobotState::Transitioning {
+                to: GaitMode::Crab,
+                via_spider: true,
+                ..
+            }
+        ));
         assert_eq!(fsm.gait(), GaitMode::Crab);
-        for _ in 0..80 {
+        for _ in 0..105 {
             let _ = fsm.tick(dt, &upright, CmdVel::default(), None, ok_fall(), &mut pol);
         }
         assert_eq!(fsm.state_name(), StateName::Walking);
@@ -704,6 +723,83 @@ mod tests {
         );
         assert_eq!(fsm.state_name(), StateName::IdleLimp);
         assert!(!cmd.torque_enabled);
+    }
+
+    #[test]
+    fn thing_walking_advances_phase_at_1_55_hz_and_spider_at_1_2_hz() {
+        let mut fsm = StateMachine::new(FsmConfig::default());
+        let mut pol = ZeroPolicyEvaluator;
+        let dt = Duration::from_millis(20);
+        let upright = upright_thing();
+
+        let _ = fsm.tick(
+            dt,
+            &upright,
+            CmdVel::default(),
+            Some(ModeCommand::Stand),
+            ok_fall(),
+            &mut pol,
+        );
+        for _ in 0..80 {
+            let _ = fsm.tick(dt, &upright, CmdVel::default(), None, ok_fall(), &mut pol);
+        }
+        assert!(matches!(
+            fsm.state(),
+            RobotState::Walking {
+                gait: GaitMode::Thing,
+                ..
+            }
+        ));
+
+        let phase_before = match fsm.state() {
+            RobotState::Walking { phase_rad, .. } => *phase_rad,
+            _ => unreachable!(),
+        };
+        let _ = fsm.tick(dt, &upright, CmdVel::default(), None, ok_fall(), &mut pol);
+        let phase_after = match fsm.state() {
+            RobotState::Walking { phase_rad, .. } => *phase_rad,
+            _ => unreachable!(),
+        };
+        let expected_thing_dp = TAU * 1.55 * 0.02;
+        assert!(((phase_after - phase_before).rem_euclid(TAU) - expected_thing_dp).abs() < 1e-9);
+
+        // Switch directly to Spider (via_spider=false -> 1.5s) and verify 1.2 Hz
+        let _ = fsm.tick(
+            dt,
+            &upright,
+            CmdVel::default(),
+            Some(ModeCommand::SetGait {
+                gait: GaitMode::Spider,
+            }),
+            ok_fall(),
+            &mut pol,
+        );
+        assert!(matches!(
+            fsm.state(),
+            RobotState::Transitioning {
+                to: GaitMode::Spider,
+                via_spider: false,
+                ..
+            }
+        ));
+        let spider_up = upright_spider();
+        for _ in 0..80 {
+            let _ = fsm.tick(dt, &spider_up, CmdVel::default(), None, ok_fall(), &mut pol);
+        }
+        let sp_before = match fsm.state() {
+            RobotState::Walking {
+                gait: GaitMode::Spider,
+                phase_rad,
+            } => *phase_rad,
+            other => panic!("expected Walking(Spider), got {other:?}"),
+        };
+        let _ = fsm.tick(dt, &spider_up, CmdVel::default(), None, ok_fall(), &mut pol);
+        let sp_after = match fsm.state() {
+            RobotState::Walking { phase_rad, .. } => *phase_rad,
+            _ => unreachable!(),
+        };
+        let expected_spider_dp = TAU * 1.2 * 0.02;
+        assert!(((sp_after - sp_before).rem_euclid(TAU) - expected_spider_dp).abs() < 1e-9);
     }
 
     #[test]
@@ -935,7 +1031,7 @@ mod tests {
         assert_eq!(fsm.state_name(), StateName::Recovering);
 
         // Upright pose but excessive gyro (> 0.50 rad/s) must block handoff
-        let mut spinning = upright_spider();
+        let mut spinning = upright_thing();
         spinning.gyro = [0.6, 0.0, 0.0];
         for _ in 0..40 {
             let _ = fsm.tick(dt, &spinning, CmdVel::default(), None, ok_fall(), &mut pol);
@@ -943,7 +1039,7 @@ mod tests {
         assert_eq!(fsm.state_name(), StateName::Recovering);
 
         // Upright pose but excessive joint velocity (> 0.35 rad/s) must block handoff
-        let mut jittering = upright_spider();
+        let mut jittering = upright_thing();
         jittering.velocities = [0.5; NUM_JOINTS];
         for _ in 0..40 {
             let _ = fsm.tick(dt, &jittering, CmdVel::default(), None, ok_fall(), &mut pol);
@@ -951,7 +1047,7 @@ mod tests {
         assert_eq!(fsm.state_name(), StateName::Recovering);
 
         // Calm upright pose for 0.5s -> hands off cleanly to Walking
-        let calm = upright_spider();
+        let calm = upright_thing();
         for _ in 0..30 {
             let _ = fsm.tick(dt, &calm, CmdVel::default(), None, ok_fall(), &mut pol);
         }

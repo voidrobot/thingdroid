@@ -39,7 +39,7 @@ CHECKPOINTS_DIR = Path(__file__).resolve().parents[1] / "checkpoints"
 MODES_ORDER = ("hermit_crab", "spider", "crab", "thing")
 
 VIN = 11.1
-KP_DEFAULT = 400.0
+KP_DEFAULT = 600.0
 MAX_CURRENT_A = 0.80
 SIM_DT = 0.005
 DECIMATION = 4

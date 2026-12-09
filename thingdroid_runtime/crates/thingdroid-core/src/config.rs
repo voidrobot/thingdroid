@@ -25,9 +25,11 @@ pub struct PolicyPaths {
     pub locomotion_hermit_crab: PathBuf,
     pub locomotion_spider: PathBuf,
     pub locomotion_crab: PathBuf,
+    pub locomotion_thing: PathBuf,
     pub recovery_hermit_crab: PathBuf,
     pub recovery_spider: PathBuf,
     pub recovery_crab: PathBuf,
+    pub recovery_thing: PathBuf,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -72,6 +74,7 @@ impl RuntimeConfig {
             GaitMode::HermitCrab => &self.policies.locomotion_hermit_crab,
             GaitMode::Spider => &self.policies.locomotion_spider,
             GaitMode::Crab => &self.policies.locomotion_crab,
+            GaitMode::Thing => &self.policies.locomotion_thing,
         };
         self.checkpoints_dir.join(rel)
     }
@@ -81,6 +84,7 @@ impl RuntimeConfig {
             GaitMode::HermitCrab => &self.policies.recovery_hermit_crab,
             GaitMode::Spider => &self.policies.recovery_spider,
             GaitMode::Crab => &self.policies.recovery_crab,
+            GaitMode::Thing => &self.policies.recovery_thing,
         };
         self.checkpoints_dir.join(rel)
     }

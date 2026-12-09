@@ -1,7 +1,7 @@
-# ThingDroid Runtime configuration (Stage 1 checkpoints, Spider default gait)
+# ThingDroid Runtime configuration (Stage 1 checkpoints, Thing default gait)
 
 zenoh_endpoint = "tcp/127.0.0.1:7447"
-default_gait = "spider"
+default_gait = "thing"
 auto_recover = true
 control_hz = 50
 
@@ -20,6 +20,8 @@ checkpoints_dir = "../thingdroid_rl/checkpoints"
 locomotion_hermit_crab = "locomotion_hermit_crab/policy.onnx"
 locomotion_spider = "locomotion_spider/policy.onnx"
 locomotion_crab = "locomotion_crab/policy.onnx"
+locomotion_thing = "locomotion_thing/policy.onnx"
 recovery_hermit_crab = "recovery_hermit_crab/policy.onnx"
 recovery_spider = "recovery_spider/policy.onnx"
 recovery_crab = "recovery_crab/policy.onnx"
+recovery_thing = "recovery_thing/policy.onnx"

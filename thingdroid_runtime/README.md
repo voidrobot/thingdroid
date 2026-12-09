@@ -18,7 +18,7 @@ thingdroid-robotd (50 Hz FSM + ONNX ort + Embedded Zenoh Hub)
                 └── RealHandHal (ah_v6_core UDP 300 Hz 플레이스홀더)
 ```
 
-- **초기 자세 및 기본 보행 모드**: 부팅 시 `IdleLimp` 상태로 **모든 손가락을 펼치고(`q = 0`) 손바닥을 바닥에 수평 밀착**한 상태에서 시작하며, 기본 보행 모드는 `Spider`다.
+- **초기 자세 및 기본 보행 모드**: 부팅 시 `IdleLimp` 상태로 **모든 손가락을 펼치고(`q = 0`) 손바닥을 바닥에 수평 밀착**한 상태에서 시작하며, 기본 보행 모드는 `Thing`다 (보행 4종 + 복구 4종 = 총 8개 ONNX 정책 사전 로드).
 - **상태 머신 (`thingdroid-core/src/fsm.rs`)**: `IdleLimp`, `StandingUp`, `Walking`, `Transitioning`, `FallenLimp`, `Recovering`, `Fault` 7개 상태를 결정론적으로 관리한다.
 - **Fail-Safe 워치독**: `thingdroid-falld`의 `td/safety/fall`이 `0.5s` 이상 미수신되거나 `EStop`/HAL 오류/`NaN` 발생 시 즉시 `Fault`로 진입해 토크 OFF로 잠금하며, 명시적 `ResetFault`로만 해제한다.
 
@@ -62,9 +62,9 @@ thingdroid/thingdroid_runtime/target/debug/thingdroid-teleop --input xbox
 | :--- | :--- | :--- |
 | 평행이동 (`vx, vy`) | 좌측 아날로그 스틱 | `W/S` (`±Y`), `A/D` (`±X`) |
 | 회전 (`wz`) | 우측 아날로그 스틱 X | `Q/E` (`±Z`), `Space` (정지) |
-| 기립 (`Stand`) | `A` | `Enter` |
-| 보행 모드 전환 | `Y` (순환) | `1` (HermitCrab) / `2` (Spider) / `3` (Crab) |
-| 복구 (`Recover`) / 힘빼기 (`Limp`) | `X` / `B` | `R` / `L` |
+| 기립 (`Stand`) | `D-Pad Up` | `Enter` |
+| 보행 모드 전환 | `A` (Thing) / `B` (Spider) / `X` (Crab) / `Y` (HermitCrab) | `1` (HermitCrab) / `2` (Spider) / `3` (Crab) / `4` (Thing) |
+| 복구 (`Recover`) / 힘빼기 (`Limp`) | `D-Pad Left` / `D-Pad Down` | `R` / `L` |
 | 비상 정지 (`E-Stop`) / 오류 해제 (`ResetFault`) | `LB + RB` / `Start` | `Esc` / `Backspace` |
 
 ---

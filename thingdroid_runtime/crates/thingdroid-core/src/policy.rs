@@ -1,4 +1,4 @@
-//! ONNX Runtime (`ort` load-dynamic) policy bank for 3 locomotion (71D) and 3 recovery (66D) policies.
+//! ONNX Runtime (`ort` load-dynamic) policy bank for 4 locomotion (71D) and 4 recovery (66D) policies.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -191,7 +191,7 @@ pub fn scale_and_clamp_targets(
     targets
 }
 
-/// Preloaded ONNX sessions for all 3 locomotion and 3 recovery policies.
+/// Preloaded ONNX sessions for all 4 locomotion and 4 recovery policies.
 pub struct OnnxPolicyBank {
     locomotion: HashMap<GaitMode, Session>,
     recovery: HashMap<GaitMode, Session>,
@@ -389,10 +389,10 @@ mod tests {
     }
 
     #[test]
-    fn onnx_policy_bank_infers_all_6_stage1_checkpoints() {
+    fn onnx_policy_bank_infers_all_8_stage1_checkpoints() {
         let cfg_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/default.toml");
         let cfg = RuntimeConfig::load(&cfg_path).expect("load default.toml");
-        let mut bank = OnnxPolicyBank::load(&cfg).expect("load all 6 ONNX models");
+        let mut bank = OnnxPolicyBank::load(&cfg).expect("load all 8 ONNX models");
 
         for gait in GaitMode::ALL {
             let s = SensorFrame {
