@@ -199,6 +199,7 @@ class LocomotionTuningCfg:
     # --- 4. Standing-only stillness, pose & 5-tip planting weights ---
     standing_stillness_weight: float = 4.0
     standing_pose_weight: float = 1.5
+    standing_pose_std: float = 0.08
     standing_contact_all_weight: float = 2.5
 
     # --- Curriculum schedules (stage[0].weight is the SSOT initial weight) ---
@@ -243,6 +244,8 @@ class LocomotionTuningCfg:
                 raise ValueError(f"LocomotionTuningCfg.{name} steps must be non-decreasing: {steps}")
         if self.curriculum_ramp_steps < 0:
             raise ValueError("curriculum_ramp_steps must be non-negative.")
+        if self.standing_pose_std <= 0.0:
+            raise ValueError(f"standing_pose_std must be positive: {self.standing_pose_std}")
         if self.finger_duty_factors is not None:
             if len(self.finger_duty_factors) != 5 or any(not (0.0 < d < 1.0) for d in self.finger_duty_factors):
                 raise ValueError(f"finger_duty_factors must be 5 floats in (0, 1): {self.finger_duty_factors}")
@@ -646,7 +649,7 @@ def build_locomotion_env_cfg(
                 weight=tuning.standing_pose_weight,
                 params={
                     "command_name": "twist",
-                    "std": 0.08,
+                    "std": tuning.standing_pose_std,
                     "asset_cfg": SceneEntityCfg("robot", joint_names=(ALL_JOINTS_PATTERN,)),
                 },
             ),

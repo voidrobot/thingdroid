@@ -1,11 +1,14 @@
-//! `thingdroid-teleop`: Unified Keyboard (`crossterm`) + Xbox (`gilrs`) teleoperation node.
+//! `thingdroid-teleop`: Unified Xbox (`gilrs`) + Keyboard (`crossterm`) teleoperation node.
+//!
+//! Automatically uses an attached Xbox controller when present, and falls back to
+//! keyboard control when no controller is connected (with hot-plug switching).
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use clap::{Parser, ValueEnum};
+use clap::Parser;
 use crossterm::event::{self, Event as KeyEvt, KeyCode, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use gilrs::{Axis, Button, EventType, Gilrs};
@@ -21,20 +24,23 @@ const MAX_VY: f64 = 0.12;
 const MAX_WZ: f64 = 0.50;
 const STICK_DEADZONE: f64 = 0.10;
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum InputMode {
-    Keyboard,
+/// Canonical Linux `xpad` identity for Xbox 360 Wireless Receiver (`045e:02a1`).
+const XBOX_360_WIRELESS_VENDOR_ID: u16 = 0x045e;
+const XBOX_360_WIRELESS_PRODUCT_ID: u16 = 0x02a1;
+const XBOX_360_WIRELESS_NAME: &str = "Xbox 360 Wireless Receiver";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveInput {
     Xbox,
+    Keyboard,
 }
 
 #[derive(Debug, Parser)]
 #[command(
     name = "thingdroid-teleop",
-    about = "Keyboard / Xbox teleop node for ThingDroid"
+    about = "Auto-selecting Xbox / Keyboard teleop node for ThingDroid"
 )]
 struct Args {
-    #[arg(long, value_enum, default_value = "keyboard")]
-    input: InputMode,
     #[arg(long, default_value = DEFAULT_ZENOH_ENDPOINT)]
     zenoh_endpoint: String,
 }
@@ -114,7 +120,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .init();
 
     let args = Args::parse();
-    info!(input = ?args.input, endpoint = %args.zenoh_endpoint, "starting thingdroid-teleop");
+    info!(endpoint = %args.zenoh_endpoint, "starting thingdroid-teleop (auto Xbox/Keyboard)");
 
     let session =
         open_client_session_with_retry(&args.zenoh_endpoint, Duration::from_millis(300)).await;
@@ -156,13 +162,68 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         });
     }
 
-    match args.input {
-        InputMode::Keyboard => run_keyboard(&vel_pub, &mode_pub).await?,
-        InputMode::Xbox => run_xbox(&vel_pub, &mode_pub).await?,
-    }
+    run_auto_teleop(&vel_pub, &mode_pub).await?;
 
     shutdown.store(true, Ordering::Relaxed);
     Ok(())
+}
+
+fn is_xbox_360_wireless_receiver(
+    name: &str,
+    vendor_id: Option<u16>,
+    product_id: Option<u16>,
+) -> bool {
+    (vendor_id == Some(XBOX_360_WIRELESS_VENDOR_ID)
+        && product_id == Some(XBOX_360_WIRELESS_PRODUCT_ID))
+        || name.trim().eq_ignore_ascii_case(XBOX_360_WIRELESS_NAME)
+}
+
+fn is_target_gamepad(gp: &gilrs::Gamepad<'_>) -> bool {
+    is_xbox_360_wireless_receiver(gp.name(), gp.vendor_id(), gp.product_id())
+}
+
+fn has_connected_xbox_receiver(gilrs: Option<&Gilrs>) -> bool {
+    gilrs.is_some_and(|g| {
+        g.gamepads()
+            .any(|(_, gp)| gp.is_connected() && is_target_gamepad(&gp))
+    })
+}
+
+fn resolve_active_input(
+    prev: ActiveInput,
+    gamepad_connected: bool,
+    cmd: &mut CmdVel,
+    lb: &mut bool,
+    rb: &mut bool,
+) -> (ActiveInput, bool) {
+    let next = if gamepad_connected {
+        ActiveInput::Xbox
+    } else {
+        ActiveInput::Keyboard
+    };
+    if next != prev {
+        *cmd = CmdVel::default();
+        *lb = false;
+        *rb = false;
+        (next, true)
+    } else {
+        (next, false)
+    }
+}
+
+fn log_active_input_help(active: ActiveInput) {
+    match active {
+        ActiveInput::Xbox => {
+            info!(
+                "Active input: Xbox controller (L-Stick=vx/vy, R-Stick-X=wz, A=Thing, B=Spider, X=Crab, Y=HermitCrab, DPadUp=Stand, DPadDown=Limp, DPadLeft=Recover, LB+RB=EStop, Start=ResetFault)"
+            );
+        }
+        ActiveInput::Keyboard => {
+            info!(
+                "Active input: Keyboard ([W/S]=vy [A/D]=vx [Q/E]=wz [Space]=stop [Enter]=Stand [1]=HermitCrab [2]=Spider [3]=Crab [4]=Thing [R]=Recover [L]=Limp [Esc]=E-Stop [Backspace]=ResetFault [Ctrl-C]=Quit)"
+            );
+        }
+    }
 }
 
 async fn publish_mode(
@@ -174,103 +235,185 @@ async fn publish_mode(
     Ok(())
 }
 
-async fn run_keyboard(
-    vel_pub: &zenoh::pubsub::Publisher<'_>,
+async fn handle_keyboard_key(
+    code: KeyCode,
+    cmd: &mut CmdVel,
     mode_pub: &zenoh::pubsub::Publisher<'_>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    println!(
-        "\r\nKeyboard Teleop: [W/S]=vy  [A/D]=vx  [Q/E]=wz  [Space]=stop  [Enter]=Stand\r\n\
-         [1]=HermitCrab  [2]=Spider  [3]=Crab  [4]=Thing  [R]=Recover  [L]=Limp  [Esc]=E-Stop  [Backspace]=ResetFault  [Ctrl-C]=Quit\r\n"
-    );
-    let _guard = RawModeGuard::enter()?;
-    run_keyboard_loop(vel_pub, mode_pub).await
-}
-
-async fn run_keyboard_loop(
-    vel_pub: &zenoh::pubsub::Publisher<'_>,
-    mode_pub: &zenoh::pubsub::Publisher<'_>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut cmd = CmdVel::default();
-    let mut seq: u64 = 0;
-
-    loop {
-        if event::poll(Duration::from_millis(50))?
-            && let KeyEvt::Key(k) = event::read()?
-        {
-            if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
-                break;
-            }
-            match k.code {
-                KeyCode::Char('w' | 'W') => cmd.vy = MAX_VY,
-                KeyCode::Char('s' | 'S') => cmd.vy = -0.10,
-                KeyCode::Char('d' | 'D') => cmd.vx = MAX_VX,
-                KeyCode::Char('a' | 'A') => cmd.vx = -MAX_VX,
-                KeyCode::Char('q' | 'Q') => cmd.wz = MAX_WZ,
-                KeyCode::Char('e' | 'E') => cmd.wz = -0.35,
-                KeyCode::Char(' ') => {
-                    cmd.vx = 0.0;
-                    cmd.vy = 0.0;
-                    cmd.wz = 0.0;
-                }
-                KeyCode::Enter => publish_mode(mode_pub, ModeCommand::Stand).await?,
-                KeyCode::Char('1') => {
-                    publish_mode(
-                        mode_pub,
-                        ModeCommand::SetGait {
-                            gait: GaitMode::HermitCrab,
-                        },
-                    )
-                    .await?;
-                }
-                KeyCode::Char('2') => {
-                    publish_mode(
-                        mode_pub,
-                        ModeCommand::SetGait {
-                            gait: GaitMode::Spider,
-                        },
-                    )
-                    .await?;
-                }
-                KeyCode::Char('3') => {
-                    publish_mode(
-                        mode_pub,
-                        ModeCommand::SetGait {
-                            gait: GaitMode::Crab,
-                        },
-                    )
-                    .await?;
-                }
-                KeyCode::Char('4') => {
-                    publish_mode(
-                        mode_pub,
-                        ModeCommand::SetGait {
-                            gait: GaitMode::Thing,
-                        },
-                    )
-                    .await?;
-                }
-                KeyCode::Char('r' | 'R') => publish_mode(mode_pub, ModeCommand::Recover).await?,
-                KeyCode::Char('l' | 'L') => publish_mode(mode_pub, ModeCommand::Limp).await?,
-                KeyCode::Esc => publish_mode(mode_pub, ModeCommand::EStop).await?,
-                KeyCode::Backspace => publish_mode(mode_pub, ModeCommand::ResetFault).await?,
-                _ => {}
-            }
+    match code {
+        KeyCode::Char('w' | 'W') => cmd.vy = MAX_VY,
+        KeyCode::Char('s' | 'S') => cmd.vy = -0.10,
+        KeyCode::Char('d' | 'D') => cmd.vx = MAX_VX,
+        KeyCode::Char('a' | 'A') => cmd.vx = -MAX_VX,
+        KeyCode::Char('q' | 'Q') => cmd.wz = MAX_WZ,
+        KeyCode::Char('e' | 'E') => cmd.wz = -0.35,
+        KeyCode::Char(' ') => {
+            cmd.vx = 0.0;
+            cmd.vy = 0.0;
+            cmd.wz = 0.0;
         }
-        seq = seq.wrapping_add(1);
-        cmd.seq = seq;
-        vel_pub.put(serde_json::to_vec(&cmd)?).await?;
+        KeyCode::Enter => publish_mode(mode_pub, ModeCommand::Stand).await?,
+        KeyCode::Char('1') => {
+            publish_mode(
+                mode_pub,
+                ModeCommand::SetGait {
+                    gait: GaitMode::HermitCrab,
+                },
+            )
+            .await?;
+        }
+        KeyCode::Char('2') => {
+            publish_mode(
+                mode_pub,
+                ModeCommand::SetGait {
+                    gait: GaitMode::Spider,
+                },
+            )
+            .await?;
+        }
+        KeyCode::Char('3') => {
+            publish_mode(
+                mode_pub,
+                ModeCommand::SetGait {
+                    gait: GaitMode::Crab,
+                },
+            )
+            .await?;
+        }
+        KeyCode::Char('4') => {
+            publish_mode(
+                mode_pub,
+                ModeCommand::SetGait {
+                    gait: GaitMode::Thing,
+                },
+            )
+            .await?;
+        }
+        KeyCode::Char('r' | 'R') => publish_mode(mode_pub, ModeCommand::Recover).await?,
+        KeyCode::Char('l' | 'L') => publish_mode(mode_pub, ModeCommand::Limp).await?,
+        KeyCode::Esc => publish_mode(mode_pub, ModeCommand::EStop).await?,
+        KeyCode::Backspace => publish_mode(mode_pub, ModeCommand::ResetFault).await?,
+        _ => {}
     }
     Ok(())
 }
 
-async fn run_xbox(
+async fn handle_xbox_event(
+    event: EventType,
+    cmd: &mut CmdVel,
+    lb: &mut bool,
+    rb: &mut bool,
+    mode_pub: &zenoh::pubsub::Publisher<'_>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    match event {
+        EventType::Disconnected => {
+            warn!("Xbox controller disconnected; zeroing cmd_vel");
+            *cmd = CmdVel::default();
+            *lb = false;
+            *rb = false;
+        }
+        EventType::AxisChanged(Axis::LeftStickX, v, _) => {
+            cmd.vx = apply_deadzone(v) * MAX_VX;
+        }
+        EventType::AxisChanged(Axis::LeftStickY, v, _) => {
+            cmd.vy = apply_deadzone(v) * MAX_VY;
+        }
+        EventType::AxisChanged(Axis::RightStickX, v, _) => {
+            cmd.wz = -apply_deadzone(v) * MAX_WZ;
+        }
+        EventType::ButtonPressed(Button::South, _) => {
+            publish_mode(
+                mode_pub,
+                ModeCommand::SetGait {
+                    gait: GaitMode::Thing,
+                },
+            )
+            .await?;
+        }
+        EventType::ButtonPressed(Button::East, _) => {
+            publish_mode(
+                mode_pub,
+                ModeCommand::SetGait {
+                    gait: GaitMode::Spider,
+                },
+            )
+            .await?;
+        }
+        EventType::ButtonPressed(Button::West, _) => {
+            publish_mode(
+                mode_pub,
+                ModeCommand::SetGait {
+                    gait: GaitMode::Crab,
+                },
+            )
+            .await?;
+        }
+        EventType::ButtonPressed(Button::North, _) => {
+            publish_mode(
+                mode_pub,
+                ModeCommand::SetGait {
+                    gait: GaitMode::HermitCrab,
+                },
+            )
+            .await?;
+        }
+        EventType::ButtonPressed(Button::DPadUp, _) => {
+            publish_mode(mode_pub, ModeCommand::Stand).await?;
+        }
+        EventType::ButtonPressed(Button::DPadDown, _) => {
+            publish_mode(mode_pub, ModeCommand::Limp).await?;
+        }
+        EventType::ButtonPressed(Button::DPadLeft, _) => {
+            publish_mode(mode_pub, ModeCommand::Recover).await?;
+        }
+        EventType::ButtonPressed(Button::Start, _) => {
+            publish_mode(mode_pub, ModeCommand::ResetFault).await?;
+        }
+        EventType::ButtonPressed(Button::LeftTrigger, _) => {
+            *lb = true;
+            if *lb && *rb {
+                publish_mode(mode_pub, ModeCommand::EStop).await?;
+            }
+        }
+        EventType::ButtonReleased(Button::LeftTrigger, _) => *lb = false,
+        EventType::ButtonPressed(Button::RightTrigger, _) => {
+            *rb = true;
+            if *lb && *rb {
+                publish_mode(mode_pub, ModeCommand::EStop).await?;
+            }
+        }
+        EventType::ButtonReleased(Button::RightTrigger, _) => *rb = false,
+        _ => {}
+    }
+    Ok(())
+}
+
+async fn run_auto_teleop(
     vel_pub: &zenoh::pubsub::Publisher<'_>,
     mode_pub: &zenoh::pubsub::Publisher<'_>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut gilrs = Gilrs::new().map_err(|e| format!("gilrs init failed: {e}"))?;
-    info!(
-        "Xbox Teleop active: L-Stick=vx/vy, R-Stick-X=wz, A=Thing, B=Spider, X=Crab, Y=HermitCrab, DPadUp=Stand, DPadDown=Limp, DPadLeft=Recover, LB+RB=EStop, Start=ResetFault"
-    );
+    let mut gilrs = match Gilrs::new() {
+        Ok(g) => Some(g),
+        Err(e) => {
+            warn!("gilrs init failed ({e}); running keyboard-only");
+            None
+        }
+    };
+
+    let tty_available = io::stdin().is_terminal();
+    let _raw_guard = if tty_available {
+        Some(RawModeGuard::enter()?)
+    } else {
+        warn!("stdin is not a TTY; keyboard fallback is disabled");
+        None
+    };
+
+    let mut active = if has_connected_xbox_receiver(gilrs.as_ref()) {
+        ActiveInput::Xbox
+    } else {
+        ActiveInput::Keyboard
+    };
+    log_active_input_help(active);
 
     let mut cmd = CmdVel::default();
     let mut lb = false;
@@ -278,88 +421,48 @@ async fn run_xbox(
     let mut seq: u64 = 0;
 
     loop {
-        while let Some(ev) = gilrs.next_event() {
-            match ev.event {
-                EventType::Disconnected => {
-                    warn!("Xbox controller disconnected; zeroing cmd_vel");
-                    cmd = CmdVel::default();
-                    lb = false;
-                    rb = false;
+        // 1. Drain gamepad events first so hot-plug/disconnect updates `is_connected()`.
+        if let Some(g) = gilrs.as_mut() {
+            while let Some(ev) = g.next_event() {
+                if !is_target_gamepad(&g.gamepad(ev.id)) {
+                    continue;
                 }
-                EventType::AxisChanged(Axis::LeftStickX, v, _) => {
-                    cmd.vx = apply_deadzone(v) * MAX_VX;
+                if active == ActiveInput::Xbox
+                    || matches!(ev.event, EventType::Connected | EventType::Disconnected)
+                {
+                    handle_xbox_event(ev.event, &mut cmd, &mut lb, &mut rb, mode_pub).await?;
                 }
-                EventType::AxisChanged(Axis::LeftStickY, v, _) => {
-                    cmd.vy = apply_deadzone(v) * MAX_VY;
-                }
-                EventType::AxisChanged(Axis::RightStickX, v, _) => {
-                    cmd.wz = -apply_deadzone(v) * MAX_WZ;
-                }
-                EventType::ButtonPressed(Button::South, _) => {
-                    publish_mode(
-                        mode_pub,
-                        ModeCommand::SetGait {
-                            gait: GaitMode::Thing,
-                        },
-                    )
-                    .await?;
-                }
-                EventType::ButtonPressed(Button::East, _) => {
-                    publish_mode(
-                        mode_pub,
-                        ModeCommand::SetGait {
-                            gait: GaitMode::Spider,
-                        },
-                    )
-                    .await?;
-                }
-                EventType::ButtonPressed(Button::West, _) => {
-                    publish_mode(
-                        mode_pub,
-                        ModeCommand::SetGait {
-                            gait: GaitMode::Crab,
-                        },
-                    )
-                    .await?;
-                }
-                EventType::ButtonPressed(Button::North, _) => {
-                    publish_mode(
-                        mode_pub,
-                        ModeCommand::SetGait {
-                            gait: GaitMode::HermitCrab,
-                        },
-                    )
-                    .await?;
-                }
-                EventType::ButtonPressed(Button::DPadUp, _) => {
-                    publish_mode(mode_pub, ModeCommand::Stand).await?;
-                }
-                EventType::ButtonPressed(Button::DPadDown, _) => {
-                    publish_mode(mode_pub, ModeCommand::Limp).await?;
-                }
-                EventType::ButtonPressed(Button::DPadLeft, _) => {
-                    publish_mode(mode_pub, ModeCommand::Recover).await?;
-                }
-                EventType::ButtonPressed(Button::Start, _) => {
-                    publish_mode(mode_pub, ModeCommand::ResetFault).await?;
-                }
-                EventType::ButtonPressed(Button::LeftTrigger, _) => {
-                    lb = true;
-                    if lb && rb {
-                        publish_mode(mode_pub, ModeCommand::EStop).await?;
-                    }
-                }
-                EventType::ButtonReleased(Button::LeftTrigger, _) => lb = false,
-                EventType::ButtonPressed(Button::RightTrigger, _) => {
-                    rb = true;
-                    if lb && rb {
-                        publish_mode(mode_pub, ModeCommand::EStop).await?;
-                    }
-                }
-                EventType::ButtonReleased(Button::RightTrigger, _) => rb = false,
-                _ => {}
             }
         }
+
+        // 2. Re-evaluate active input source on hot-plug/unplug transitions.
+        let (next_active, switched) = resolve_active_input(
+            active,
+            has_connected_xbox_receiver(gilrs.as_ref()),
+            &mut cmd,
+            &mut lb,
+            &mut rb,
+        );
+        if switched {
+            active = next_active;
+            info!(active = ?active, "input source switched; cmd_vel zeroed");
+            log_active_input_help(active);
+        }
+
+        // 3. Drain terminal key events (Ctrl-C always exits; controls apply in Keyboard mode).
+        if tty_available {
+            while event::poll(Duration::ZERO)? {
+                if let KeyEvt::Key(k) = event::read()? {
+                    if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
+                        return Ok(());
+                    }
+                    if active == ActiveInput::Keyboard {
+                        handle_keyboard_key(k.code, &mut cmd, mode_pub).await?;
+                    }
+                }
+            }
+        }
+
         seq = seq.wrapping_add(1);
         cmd.seq = seq;
         vel_pub.put(serde_json::to_vec(&cmd)?).await?;
@@ -396,5 +499,69 @@ mod tests {
         assert!((apply_deadzone(0.5) - 0.5).abs() < 1e-6);
         assert_eq!(apply_deadzone(2.5), 1.0);
         assert_eq!(apply_deadzone(-2.5), -1.0);
+    }
+
+    #[test]
+    fn active_input_switches_and_zeroes_cmd_vel_on_hotplug() {
+        let mut cmd = CmdVel {
+            vx: 0.1,
+            vy: 0.12,
+            wz: 0.5,
+            seq: 42,
+        };
+        let mut lb = true;
+        let mut rb = true;
+
+        // No change -> keeps cmd_vel and trigger latches
+        let (mode, switched) =
+            resolve_active_input(ActiveInput::Keyboard, false, &mut cmd, &mut lb, &mut rb);
+        assert_eq!(mode, ActiveInput::Keyboard);
+        assert!(!switched);
+        assert_eq!(cmd.vy, 0.12);
+
+        // Controller plugged in -> switches to Xbox and zeroes cmd_vel
+        let (mode, switched) = resolve_active_input(mode, true, &mut cmd, &mut lb, &mut rb);
+        assert_eq!(mode, ActiveInput::Xbox);
+        assert!(switched);
+        assert_eq!(cmd, CmdVel::default());
+        assert!(!lb && !rb);
+
+        // Controller unplugged -> falls back to Keyboard and zeroes cmd_vel
+        cmd.vx = 0.08;
+        lb = true;
+        let (mode, switched) = resolve_active_input(mode, false, &mut cmd, &mut lb, &mut rb);
+        assert_eq!(mode, ActiveInput::Keyboard);
+        assert!(switched);
+        assert_eq!(cmd, CmdVel::default());
+        assert!(!lb && !rb);
+    }
+
+    #[test]
+    fn xbox_360_wireless_receiver_matcher_filters_other_devices() {
+        assert!(is_xbox_360_wireless_receiver(
+            "Xbox 360 Wireless Receiver",
+            Some(0x045e),
+            Some(0x02a1),
+        ));
+        assert!(is_xbox_360_wireless_receiver(
+            "xbox 360 wireless receiver",
+            None,
+            None,
+        ));
+        assert!(is_xbox_360_wireless_receiver(
+            "Custom Label",
+            Some(0x045e),
+            Some(0x02a1),
+        ));
+        assert!(!is_xbox_360_wireless_receiver(
+            "ASUSTek Computer Inc. N-KEY Device",
+            Some(0x0b05),
+            Some(0x19b6),
+        ));
+        assert!(!is_xbox_360_wireless_receiver(
+            "Generic USB Gamepad",
+            Some(0x0079),
+            Some(0x0006),
+        ));
     }
 }

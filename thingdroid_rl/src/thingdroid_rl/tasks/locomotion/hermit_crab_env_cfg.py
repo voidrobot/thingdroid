@@ -16,6 +16,8 @@ from thingdroid_rl.tasks.locomotion.template import (
 # Strengthened yaw drift penalty (-16.0) and extended training budget (3200 iters)
 # for the narrow 84 mm high-arch HermitCrab stance.
 HERMIT_CRAB_TUNING = LocomotionTuningCfg(
+    standing_pose_weight=4.0,
+    standing_pose_std=0.40,
     ema_yaw_drift_stages=(
         RewardWeightStage(step=0, weight=0.0),
         RewardWeightStage(step=600 * NUM_STEPS_PER_ENV, weight=-8.0),

@@ -30,6 +30,8 @@ THING_TUNING = LocomotionTuningCfg(
     finger_swing_weights=(3.0, 1.0, 1.0, 1.0, 1.0),
     ema_foot_propulsion_finger_mask=(0.0, 1.0, 1.0, 1.0, 1.0),
     foot_slip_weight=-0.6,
+    standing_pose_weight=4.0,
+    standing_pose_std=0.40,
     ref_thumb_decay_stages=(
         RewardWeightStage(step=0, weight=1.0),
         RewardWeightStage(step=300 * NUM_STEPS_PER_ENV, weight=0.0),

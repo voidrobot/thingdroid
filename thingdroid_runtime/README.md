@@ -50,10 +50,8 @@ uv run --project thingdroid/thingdroid_rl --with eclipse-zenoh \
 # 터미널 3: 독립 전복 감지 노드
 thingdroid/thingdroid_runtime/target/debug/thingdroid-falld
 
-# 터미널 4: 조종 입력 노드 (keyboard 또는 xbox)
-thingdroid/thingdroid_runtime/target/debug/thingdroid-teleop --input keyboard
-# 또는 Xbox 컨트롤러:
-thingdroid/thingdroid_runtime/target/debug/thingdroid-teleop --input xbox
+# 터미널 4: 조종 입력 노드 (`Xbox 360 Wireless Receiver` 인식 시 Xbox 자동 활성, 미인식 시 키보드 폴백)
+thingdroid/thingdroid_runtime/target/debug/thingdroid-teleop
 ```
 
 ### 조작 키 매핑
