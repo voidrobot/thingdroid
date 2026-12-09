@@ -13,18 +13,26 @@ from thingdroid_rl.tasks.locomotion.template import (
     build_locomotion_rl_cfg,
 )
 
-# Thing-specific tuning: activate binary swing non-contact reward (`gait_contact_match`),
-# raise swing height floor to 15 mm, amplify lift reward, and decay thumb CEM imitation early
-# so PPO discovers dynamic forward weight-shift + airborne thumb swing.
+# Thing-specific dynamic gait tuning (v2):
+# - Preserve THING_HOME_FRAME v3 upright 4-finger silhouette via 4-finger imitation gate (`^joint[1-4].*`).
+# - Free the thumb from dragging CEM imitation (`ref_thumb -> 0.0` at iter 300) and propulsion floor.
+# - Relax `base_height` (`-4.0`) to allow forward body push / dynamic bounce for thumb air time.
+# - Use a crisp thumb snap window (`duty=0.82` -> ~0.116 s) and 3x thumb swing weighting.
+# - Keep `gait_contact_match` moving-only to avoid double-rewarding standing plant (`palm=0.00`).
 THING_TUNING = LocomotionTuningCfg(
+    base_height_weight=-4.0,
+    track_linear_velocity_imitation_pattern=r"^joint[1-4].*",
     gait_swing_height_weight=3.5,
-    gait_contact_match_weight=2.5,
+    gait_contact_match_weight=3.0,
+    gait_contact_match_moving_only=True,
     min_swing_height_m=0.015,
+    finger_duty_factors=(0.82, 0.74, 0.74, 0.74, 0.74),
+    finger_swing_weights=(3.0, 1.0, 1.0, 1.0, 1.0),
+    ema_foot_propulsion_finger_mask=(0.0, 1.0, 1.0, 1.0, 1.0),
     foot_slip_weight=-0.6,
     ref_thumb_decay_stages=(
-        RewardWeightStage(step=0, weight=3.0),
-        RewardWeightStage(step=400 * NUM_STEPS_PER_ENV, weight=1.0),
-        RewardWeightStage(step=800 * NUM_STEPS_PER_ENV, weight=0.3),
+        RewardWeightStage(step=0, weight=1.0),
+        RewardWeightStage(step=300 * NUM_STEPS_PER_ENV, weight=0.0),
     ),
     max_iterations=3200,
 )

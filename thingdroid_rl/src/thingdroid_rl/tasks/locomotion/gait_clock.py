@@ -101,8 +101,11 @@ def gait_contact_match(
     duty_factor: float = 0.78,
     phase_offsets: tuple[float, ...] = _DEFAULT_WAVE_OFFSETS,
     dir_phase_offsets: tuple[tuple[float, ...], ...] | None = None,
+    finger_duty_factors: tuple[float, ...] | None = None,
+    finger_weights: tuple[float, ...] | None = None,
+    moving_only: bool = False,
 ) -> torch.Tensor:
-    """Reward matching scheduled stance/swing contact state per finger (all-stance when standing)."""
+    """Reward matching scheduled stance/swing contact state per finger (all-stance or zero when standing)."""
     sensor: ContactSensor = env.scene[sensor_name]
     assert sensor.data.found is not None
     in_contact = sensor.data.found > 0
@@ -115,10 +118,23 @@ def gait_contact_match(
     else:
         offsets = _cached_offsets(phase_offsets, env.device).unsqueeze(0)
     local_phi = (phi.unsqueeze(-1) + offsets) % 1.0
-    want_stance = local_phi < duty_factor
+    if finger_duty_factors is not None:
+        duty_t: float | torch.Tensor = _cached_offsets(finger_duty_factors, env.device).unsqueeze(0)
+    else:
+        duty_t = duty_factor
+    want_stance = local_phi < duty_t
     active = is_moving_cmd(env, command_name=command_name)
-    match_move = (in_contact == want_stance).float().mean(dim=1)
-    match_stand = in_contact.float().mean(dim=1)
+    matched = (in_contact == want_stance).float()
+    if finger_weights is not None:
+        w = _cached_offsets(finger_weights, env.device).unsqueeze(0)
+        w_sum = w.sum().clamp(min=1e-6)
+        match_move = (matched * w).sum(dim=1) / w_sum
+        match_stand = (in_contact.float() * w).sum(dim=1) / w_sum
+    else:
+        match_move = matched.mean(dim=1)
+        match_stand = in_contact.float().mean(dim=1)
+    if moving_only:
+        return torch.where(active, match_move, torch.zeros_like(match_move))
     return torch.where(active, match_move, match_stand)
 
 
@@ -131,6 +147,8 @@ def gait_swing_height(
     target_height: float | tuple[float, ...] = 0.026,
     dir_phase_offsets: tuple[tuple[float, ...], ...] | None = None,
     dir_target_heights: tuple[tuple[float, ...], ...] | None = None,
+    finger_duty_factors: tuple[float, ...] | None = None,
+    finger_weights: tuple[float, ...] | None = None,
     tip_radius: float = FINGER_TIP_RADIUS_M,
     std: float = 0.010,
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
@@ -153,8 +171,13 @@ def gait_swing_height(
         offsets = _cached_offsets(phase_offsets, env.device).unsqueeze(0)
 
     local_phi = (phi.unsqueeze(-1) + offsets) % 1.0
-    is_swing = local_phi >= duty_factor
-    swing_prog = torch.clamp((local_phi - duty_factor) / max(1.0 - duty_factor, 1e-6), 0.0, 1.0)
+    if finger_duty_factors is not None:
+        duty_t: float | torch.Tensor = _cached_offsets(finger_duty_factors, env.device).unsqueeze(0)
+        is_swing = local_phi >= duty_t
+        swing_prog = torch.clamp((local_phi - duty_t) / torch.clamp(1.0 - duty_t, min=1e-6), 0.0, 1.0)
+    else:
+        is_swing = local_phi >= duty_factor
+        swing_prog = torch.clamp((local_phi - duty_factor) / max(1.0 - duty_factor, 1e-6), 0.0, 1.0)
 
     if dir_target_heights is not None and dom_dir is not None:
         th: float | torch.Tensor = _cached_dir_table(dir_target_heights, env.device)[dom_dir]
@@ -169,4 +192,7 @@ def gait_swing_height(
     active = is_moving_cmd(env, command_name=command_name)
     swing_f = is_swing.float()
     denom = swing_f.sum(dim=1).clamp(min=1.0)
+    if finger_weights is not None:
+        w = _cached_offsets(finger_weights, env.device).unsqueeze(0)
+        return (track * swing_f * w).sum(dim=1) / denom * active.float()
     return (track * swing_f).sum(dim=1) / denom * active.float()

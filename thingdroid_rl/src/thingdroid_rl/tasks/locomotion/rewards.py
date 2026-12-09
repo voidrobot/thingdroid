@@ -398,6 +398,12 @@ class ema_foot_propulsion_penalty:
             (env.num_envs, 5), self._f_prop_min, device=env.device, dtype=torch.float32
         )
         self._prev_cmd = torch.zeros((env.num_envs, 3), device=env.device, dtype=torch.float32)
+        raw_mask = cfg.params.get("finger_mask", None)
+        if raw_mask is not None:
+            mask = torch.tensor(raw_mask, device=env.device, dtype=torch.float32)
+            self._finger_mask: torch.Tensor | None = mask / mask.sum().clamp(min=1e-6)
+        else:
+            self._finger_mask = None
 
     def reset(self, env_ids: torch.Tensor | None = None) -> None:
         if env_ids is None:
@@ -416,8 +422,10 @@ class ema_foot_propulsion_penalty:
         f_prop_min: float = 0.12,
         ref_speed: float = 0.08,
         cmd_thresh: float = 0.02,
+        finger_mask: tuple[float, ...] | None = None,
         asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
     ) -> torch.Tensor:
+        del finger_mask  # Precomputed in __init__ from cfg.params.
         asset = env.scene[asset_cfg.name]
         sensor: ContactSensor = env.scene[sensor_name]
         assert sensor.data.force is not None and sensor.data.found is not None
@@ -455,7 +463,11 @@ class ema_foot_propulsion_penalty:
         # Attenuate linear-propulsion floor during combined omni turning so yaw torque is not penalized.
         yaw_excess = torch.clamp(torch.abs(cmd[:, 2]) - 0.15, min=0.0)
         yaw_atten = torch.exp(-torch.square(yaw_excess / 0.25))
-        return torch.mean(deficit, dim=1) * active.float() * yaw_atten
+        if self._finger_mask is not None:
+            mean_deficit = (deficit * self._finger_mask.unsqueeze(0)).sum(dim=1)
+        else:
+            mean_deficit = torch.mean(deficit, dim=1)
+        return mean_deficit * active.float() * yaw_atten
 
 
 class action_acc_l2:

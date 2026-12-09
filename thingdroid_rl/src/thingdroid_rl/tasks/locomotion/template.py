@@ -181,12 +181,17 @@ class LocomotionTuningCfg:
 
     # --- 2. 2-scale EMA velocity tracking weights ---
     track_linear_velocity_weight: float = 4.5
+    track_linear_velocity_imitation_pattern: str = ALL_JOINTS_PATTERN
     track_angular_velocity_weight: float = 3.0
 
     # --- 3. Moving-only imitation & EMA DC-drift weights ---
     gait_swing_height_weight: float = 2.0
     gait_contact_match_weight: float = 0.0
+    gait_contact_match_moving_only: bool = False
     min_swing_height_m: float = 0.006
+    finger_duty_factors: tuple[float, ...] | None = None
+    finger_swing_weights: tuple[float, ...] | None = None
+    ema_foot_propulsion_finger_mask: tuple[float, ...] | None = None
     stillness_weight: float = -3.0
     foot_slip_weight: float = -0.2
     soft_landing_weight: float = -1e-4
@@ -238,6 +243,15 @@ class LocomotionTuningCfg:
                 raise ValueError(f"LocomotionTuningCfg.{name} steps must be non-decreasing: {steps}")
         if self.curriculum_ramp_steps < 0:
             raise ValueError("curriculum_ramp_steps must be non-negative.")
+        if self.finger_duty_factors is not None:
+            if len(self.finger_duty_factors) != 5 or any(not (0.0 < d < 1.0) for d in self.finger_duty_factors):
+                raise ValueError(f"finger_duty_factors must be 5 floats in (0, 1): {self.finger_duty_factors}")
+        if self.finger_swing_weights is not None:
+            if len(self.finger_swing_weights) != 5 or any(w < 0.0 for w in self.finger_swing_weights) or sum(self.finger_swing_weights) <= 0.0:
+                raise ValueError(f"finger_swing_weights must be 5 non-negative floats with positive sum: {self.finger_swing_weights}")
+        if self.ema_foot_propulsion_finger_mask is not None:
+            if len(self.ema_foot_propulsion_finger_mask) != 5 or any(w < 0.0 for w in self.ema_foot_propulsion_finger_mask) or sum(self.ema_foot_propulsion_finger_mask) <= 0.0:
+                raise ValueError(f"ema_foot_propulsion_finger_mask must be 5 non-negative floats with positive sum: {self.ema_foot_propulsion_finger_mask}")
 
 
 def _initial_stage_weight(stages: tuple[RewardWeightStage, ...]) -> float:
@@ -471,7 +485,9 @@ def build_locomotion_env_cfg(
                     "min_style_scale": 0.6,
                     "imitation_std": 0.28,
                     "frequency": profile.gait_freq,
-                    "asset_cfg": SceneEntityCfg("robot", joint_names=(ALL_JOINTS_PATTERN,)),
+                    "asset_cfg": SceneEntityCfg(
+                        "robot", joint_names=(tuning.track_linear_velocity_imitation_pattern,)
+                    ),
                 },
             ),
             "track_angular_velocity": RewardTermCfg(
@@ -527,6 +543,8 @@ def build_locomotion_env_cfg(
                     "target_height": swing_target,
                     "dir_phase_offsets": dir_phase_offsets,
                     "dir_target_heights": dir_target_heights,
+                    "finger_duty_factors": tuning.finger_duty_factors,
+                    "finger_weights": tuning.finger_swing_weights,
                     "tip_radius": FINGER_TIP_RADIUS_M,
                     "std": 0.010,
                     "asset_cfg": SceneEntityCfg("robot", site_names=FINGER_TIP_SITES),
@@ -544,6 +562,9 @@ def build_locomotion_env_cfg(
                             "duty_factor": profile.wave_duty,
                             "phase_offsets": profile.wave_offsets,
                             "dir_phase_offsets": dir_phase_offsets,
+                            "finger_duty_factors": tuning.finger_duty_factors,
+                            "finger_weights": tuning.finger_swing_weights,
+                            "moving_only": tuning.gait_contact_match_moving_only,
                         },
                     )
                 }
@@ -573,6 +594,7 @@ def build_locomotion_env_cfg(
                     "command_name": "twist",
                     "tau_s": 0.8,
                     "f_prop_min": 0.12,
+                    "finger_mask": tuning.ema_foot_propulsion_finger_mask,
                     "asset_cfg": SceneEntityCfg("robot"),
                 },
             ),

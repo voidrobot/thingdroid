@@ -181,6 +181,7 @@ def test_python_rust_runtime_stance_and_policy_parity() -> None:
         ("locomotion_hermit_crab/policy.onnx", 71),
         ("locomotion_spider/policy.onnx", 71),
         ("locomotion_crab/policy.onnx", 71),
+        ("locomotion_thing/policy.onnx", 71),
         ("recovery_hermit_crab/policy.onnx", 66),
         ("recovery_spider/policy.onnx", 66),
         ("recovery_crab/policy.onnx", 66),
