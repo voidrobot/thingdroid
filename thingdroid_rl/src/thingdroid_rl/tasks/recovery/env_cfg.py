@@ -33,6 +33,12 @@ from thingdroid_rl.tasks.recovery.template import (
     build_recovery_env_cfg,
     build_recovery_rl_cfg,
 )
+from thingdroid_rl.tasks.recovery.thing_env_cfg import (
+    THING_RECOVERY_TUNING,
+    ThingRecoveryRlCfg,
+    make_thing_recovery_env_cfg,
+    make_thing_recovery_rl_cfg,
+)
 
 ThingDroidRecoveryRlCfg = HermitCrabRecoveryRlCfg
 
@@ -40,11 +46,13 @@ __all__ = [
     "CRAB_RECOVERY_TUNING",
     "HERMIT_CRAB_RECOVERY_TUNING",
     "SPIDER_RECOVERY_TUNING",
+    "THING_RECOVERY_TUNING",
     "CrabRecoveryRlCfg",
     "HermitCrabRecoveryRlCfg",
     "RecoveryTuningCfg",
     "SpiderRecoveryRlCfg",
     "ThingDroidRecoveryRlCfg",
+    "ThingRecoveryRlCfg",
     "build_recovery_env_cfg",
     "build_recovery_rl_cfg",
     "make_crab_recovery_env_cfg",
@@ -55,12 +63,15 @@ __all__ = [
     "make_recovery_rl_cfg",
     "make_spider_recovery_env_cfg",
     "make_spider_recovery_rl_cfg",
+    "make_thing_recovery_env_cfg",
+    "make_thing_recovery_rl_cfg",
 ]
 
 _TUNING_BY_PROFILE: dict[str, RecoveryTuningCfg] = {
     "hermit_crab": HERMIT_CRAB_RECOVERY_TUNING,
     "spider": SPIDER_RECOVERY_TUNING,
     "crab": CRAB_RECOVERY_TUNING,
+    "thing": THING_RECOVERY_TUNING,
 }
 
 

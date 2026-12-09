@@ -11,6 +11,7 @@ from thingdroid_rl.tasks.task_ids import (
     RECOVERY_HERMIT_CRAB_TASK_ID,
     RECOVERY_SPIDER_TASK_ID,
     RECOVERY_TASK_ID,
+    RECOVERY_THING_TASK_ID,
     SPIDER_TASK_ID,
     THING_TASK_ID,
 )
@@ -22,6 +23,7 @@ __all__ = [
     "RECOVERY_HERMIT_CRAB_TASK_ID",
     "RECOVERY_SPIDER_TASK_ID",
     "RECOVERY_TASK_ID",
+    "RECOVERY_THING_TASK_ID",
     "SPIDER_TASK_ID",
     "THING_TASK_ID",
     "register_thingdroid_tasks",

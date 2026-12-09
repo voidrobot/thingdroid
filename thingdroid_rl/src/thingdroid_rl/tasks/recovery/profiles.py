@@ -12,6 +12,7 @@ from thingdroid_rl.tasks.locomotion.constants import (
     CRAB_HOME_FRAME,
     HERMIT_CRAB_HOME_FRAME,
     SPIDER_HOME_FRAME,
+    THING_HOME_FRAME,
 )
 from thingdroid_rl.tasks.recovery.constants import (
     HANDOFF_ROOT_Z_MIN,
@@ -20,6 +21,7 @@ from thingdroid_rl.tasks.recovery.constants import (
     RECOVERY_HERMIT_CRAB_TASK_ID,
     RECOVERY_LEGACY_TASK_ID,
     RECOVERY_SPIDER_TASK_ID,
+    RECOVERY_THING_TASK_ID,
     RECOVERY_WAYPOINTS_DIR,
 )
 
@@ -112,11 +114,24 @@ CRAB_RECOVERY_PROFILE = RecoveryProfile(
     stillness_min_z=0.110,
 )
 
+THING_RECOVERY_PROFILE = RecoveryProfile(
+    name="thing",
+    task_id=RECOVERY_THING_TASK_ID,
+    experiment_name="thingdroid_recovery_thing",
+    target_frame=THING_HOME_FRAME,
+    target_height=0.154,
+    handoff_root_z_min=0.135,
+    stillness_min_z=0.128,
+    # Upweight thumb_side (0.28) and finger_nose (0.30) for upright 4-finger high-arch stance.
+    train_bucket_probs=(0.14, 0.16, 0.28, 0.12, 0.30),
+)
+
 RECOVERY_PROFILES = MappingProxyType(
     {
         HERMIT_CRAB_RECOVERY_PROFILE.name: HERMIT_CRAB_RECOVERY_PROFILE,
         SPIDER_RECOVERY_PROFILE.name: SPIDER_RECOVERY_PROFILE,
         CRAB_RECOVERY_PROFILE.name: CRAB_RECOVERY_PROFILE,
+        THING_RECOVERY_PROFILE.name: THING_RECOVERY_PROFILE,
     }
 )
 

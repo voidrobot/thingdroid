@@ -185,6 +185,7 @@ def test_python_rust_runtime_stance_and_policy_parity() -> None:
         ("recovery_hermit_crab/policy.onnx", 66),
         ("recovery_spider/policy.onnx", 66),
         ("recovery_crab/policy.onnx", 66),
+        ("recovery_thing/policy.onnx", 66),
     ],
 )
 def test_archived_onnx_policies_infer_cleanly(rel_path: str, obs_dim: int) -> None:

@@ -28,6 +28,7 @@ from thingdroid_rl.tasks.recovery import (
     make_recovery_env_cfg,
     make_recovery_rl_cfg,
     make_spider_recovery_env_cfg,
+    make_thing_recovery_env_cfg,
     recovery_ref_tracking,
 )
 from thingdroid_rl.tasks.recovery.rewards import _get_recovery_settle_q
@@ -139,8 +140,14 @@ def test_recovery_template_equivalence_and_router_preservation() -> None:
     hc = make_hermit_crab_recovery_env_cfg(play=False)
     sp = make_spider_recovery_env_cfg(play=False)
     cr = make_crab_recovery_env_cfg(play=False)
-    assert set(hc.rewards.keys()) == set(sp.rewards.keys()) == set(cr.rewards.keys())
-    assert set(hc.curriculum.keys()) == set(sp.curriculum.keys()) == set(cr.curriculum.keys())
+    th = make_thing_recovery_env_cfg(play=False)
+    assert set(hc.rewards.keys()) == set(sp.rewards.keys()) == set(cr.rewards.keys()) == set(th.rewards.keys())
+    assert (
+        set(hc.curriculum.keys())
+        == set(sp.curriculum.keys())
+        == set(cr.curriculum.keys())
+        == set(th.curriculum.keys())
+    )
 
     # String dispatch works on both env_cfg and rl_cfg routers
     assert set(make_recovery_env_cfg("spider").rewards.keys()) == set(sp.rewards.keys())
@@ -167,7 +174,7 @@ def test_recovery_template_equivalence_and_router_preservation() -> None:
     assert t_rl.max_iterations == 1600
 
 
-@pytest.mark.parametrize("profile_name", ["hermit_crab", "spider", "crab"])
+@pytest.mark.parametrize("profile_name", ["hermit_crab", "spider", "crab", "thing"])
 def test_recovery_train_rollout_curriculum_and_live_palm_sensor(profile_name: str) -> None:
     """Run play=False curricula, settling window rewards, and verify palm_ground_contact fires."""
     cfg = make_recovery_env_cfg(profile_name, play=False)
