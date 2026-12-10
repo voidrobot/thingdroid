@@ -1,15 +1,10 @@
-//! Hardware Abstraction Layer (HAL) decoupling control logic from Sim / Real / Fake backends.
+//! Hardware Abstraction Layer (HAL) trait and sensor/actuator data contracts.
+//!
+//! Concrete backends (`FakeHal`, `SimHal`, `RealHandHal`) live in `thingdroid-control`.
 
-pub mod fake;
-pub mod real;
-pub mod sim;
-
-use thingdroid_ipc::NUM_JOINTS;
 use thiserror::Error;
 
-pub use fake::FakeHal;
-pub use real::RealHandHal;
-pub use sim::SimHal;
+use crate::NUM_JOINTS;
 
 #[derive(Debug, Error)]
 pub enum HalError {

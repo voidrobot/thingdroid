@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use thingdroid_ipc::LocomotionMode;
+use thingdroid_core::LocomotionMode;
 use thiserror::Error;
 
 #[derive(Debug, Error)]

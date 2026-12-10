@@ -9,16 +9,17 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use clap::{Parser, ValueEnum};
 use serde::de::DeserializeOwned;
-use thingdroid_core::config::RuntimeConfig;
-use thingdroid_core::fsm::{FaultReason, FsmConfig, StateMachine};
-use thingdroid_core::hal::{
+use thingdroid_control::config::RuntimeConfig;
+use thingdroid_control::fsm::{FaultReason, FsmConfig, StateMachine};
+use thingdroid_control::hal::{
     ActuatorCmd, FakeHal, HalError, RealHandHal, RobotHal, SensorFrame, SimHal,
 };
-use thingdroid_core::policy::{OnnxPolicyBank, PolicyEvaluator, ZeroPolicyEvaluator};
+use thingdroid_control::policy::{OnnxPolicyBank, PolicyEvaluator, ZeroPolicyEvaluator};
+use thingdroid_core::StateName;
 use thingdroid_core::stance::FLAT_PALM_Q;
 use thingdroid_ipc::{
     CmdVel, FallStatus, KEY_CMD_MODE, KEY_CMD_VEL, KEY_SAFETY_FALL, KEY_SENSORS, KEY_STATE,
-    ModeCommand, RobotTelemetry, SensorTelemetry, StateName, open_hub_session,
+    ModeCommand, RobotTelemetry, SensorTelemetry, open_hub_session,
 };
 use tokio::sync::watch;
 use tracing::{error, info, warn};

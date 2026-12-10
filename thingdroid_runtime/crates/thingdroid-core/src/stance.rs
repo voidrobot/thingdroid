@@ -1,6 +1,6 @@
 //! Canonical 20-DOF stance joint positions, limits, and gravity vectors matching `thingdroid_rl`.
 
-use thingdroid_ipc::{LocomotionMode, NUM_JOINTS};
+use crate::{LocomotionMode, NUM_JOINTS};
 
 pub const LOCOMOTION_ACTION_SCALE: f64 = 0.5;
 pub const RECOVERY_ACTION_SCALE: f64 = 1.5;

@@ -6,10 +6,11 @@
 use std::time::{Duration, Instant};
 
 use clap::Parser;
+use thingdroid_core::LocomotionMode;
 use thingdroid_core::stance::gravity_cos_sim;
 use thingdroid_ipc::{
-    DEFAULT_ZENOH_ENDPOINT, FallStatus, KEY_SAFETY_FALL, KEY_SENSORS, LocomotionMode,
-    SensorTelemetry, open_client_session_with_retry,
+    DEFAULT_ZENOH_ENDPOINT, FallStatus, KEY_SAFETY_FALL, KEY_SENSORS, SensorTelemetry,
+    open_client_session_with_retry,
 };
 use tracing::{info, warn};
 

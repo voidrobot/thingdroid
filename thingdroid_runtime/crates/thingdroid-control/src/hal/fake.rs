@@ -1,9 +1,8 @@
 //! In-memory fake HAL backend for deterministic headless unit tests.
 
-use thingdroid_ipc::NUM_JOINTS;
-
-use crate::hal::{ActuatorCmd, HalError, RobotHal, SensorFrame};
-use crate::stance::FLAT_PALM_Q;
+use thingdroid_core::NUM_JOINTS;
+use thingdroid_core::hal::{ActuatorCmd, HalError, RobotHal, SensorFrame};
+use thingdroid_core::stance::FLAT_PALM_Q;
 
 #[derive(Debug, Clone)]
 pub struct FakeHal {

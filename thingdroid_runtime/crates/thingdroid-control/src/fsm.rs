@@ -3,11 +3,14 @@
 use std::f64::consts::TAU;
 use std::time::Duration;
 
-use thingdroid_ipc::{CmdVel, FallStatus, LocomotionMode, ModeCommand, NUM_JOINTS, StateName};
+use thingdroid_core::hal::{ActuatorCmd, SensorFrame};
+use thingdroid_core::stance::{
+    FLAT_PALM_Q, SPIDER_Q, default_joint_pos, gait_freq_hz, gravity_cos_sim,
+};
+use thingdroid_core::{LocomotionMode, NUM_JOINTS, StateName};
+use thingdroid_ipc::{CmdVel, FallStatus, ModeCommand};
 
-use crate::hal::{ActuatorCmd, SensorFrame};
 use crate::policy::PolicyEvaluator;
-use crate::stance::{FLAT_PALM_Q, SPIDER_Q, default_joint_pos, gait_freq_hz, gravity_cos_sim};
 
 pub const RAMP_DURATION_S: f64 = 1.5;
 pub const RECOVERY_TIMEOUT_S: f64 = 6.0;
@@ -591,10 +594,11 @@ fn vec3_norm(v: [f64; 3]) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use thingdroid_core::stance::{SPIDER_GRAV, SPIDER_Q, THING_GRAV, THING_Q};
+
     use super::*;
     use crate::hal::{FakeHal, RealHandHal, RobotHal};
     use crate::policy::ZeroPolicyEvaluator;
-    use crate::stance::{SPIDER_GRAV, SPIDER_Q, THING_GRAV, THING_Q};
 
     fn ok_fall() -> Option<FallStatus> {
         Some(FallStatus {

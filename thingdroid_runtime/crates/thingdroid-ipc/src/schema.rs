@@ -1,8 +1,8 @@
 //! Canonical Zenoh key expressions and JSON message payloads (SSOT).
 
 use serde::{Deserialize, Serialize};
+use thingdroid_core::{LocomotionMode, NUM_JOINTS, StateName};
 
-pub const NUM_JOINTS: usize = 20;
 pub const HAL_PROTOCOL_VERSION: u32 = 1;
 
 // Zenoh key expressions
@@ -14,43 +14,6 @@ pub const KEY_STATE: &str = "td/state";
 pub const KEY_HAL_HELLO: &str = "td/hal/hello";
 pub const KEY_HAL_STEP: &str = "td/hal/step";
 pub const KEY_SIM_DISTURB: &str = "td/sim/disturb";
-
-/// Supported locomotion and recovery modes (each selects a stance, gait frequency, and ONNX policy pair).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LocomotionMode {
-    HermitCrab,
-    Spider,
-    Crab,
-    #[default]
-    Thing,
-}
-
-impl LocomotionMode {
-    pub const ALL: [Self; 4] = [Self::HermitCrab, Self::Spider, Self::Crab, Self::Thing];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::HermitCrab => "hermit_crab",
-            Self::Spider => "spider",
-            Self::Crab => "crab",
-            Self::Thing => "thing",
-        }
-    }
-}
-
-/// High-level state name published in telemetry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StateName {
-    IdleLimp,
-    StandingUp,
-    Walking,
-    Transitioning,
-    FallenLimp,
-    Recovering,
-    Fault,
-}
 
 /// Velocity command (`teleop` -> `robotd`).
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]

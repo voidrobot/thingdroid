@@ -5,7 +5,7 @@
 //! - Gains: P-only (`Ki = 0`, `Kd = 0`) with fixed `position_p_gain` and phase-current ceiling `max_current_a`.
 //! - Sensors: 20 Dynamixel XC330-T288-T `joint_positions_rad`/`joint_velocities_rad_s` + onboard BNO055 IMU (`imu_ang_vel_rad_s`, `projected_gravity_body`).
 
-use crate::hal::{ActuatorCmd, HalError, RobotHal, SensorFrame};
+use thingdroid_core::hal::{ActuatorCmd, HalError, RobotHal, SensorFrame};
 
 #[derive(Debug, Clone)]
 pub struct RealHandHal {

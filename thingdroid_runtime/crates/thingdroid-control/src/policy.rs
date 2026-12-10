@@ -6,14 +6,15 @@ use std::sync::OnceLock;
 
 use ort::session::Session;
 use ort::value::TensorRef;
-use thingdroid_ipc::{CmdVel, LocomotionMode, NUM_JOINTS};
+use thingdroid_core::hal::SensorFrame;
+use thingdroid_core::stance::{
+    LOCOMOTION_ACTION_SCALE, RECOVERY_ACTION_SCALE, clamp_joint_targets, default_joint_pos,
+};
+use thingdroid_core::{LocomotionMode, NUM_JOINTS};
+use thingdroid_ipc::CmdVel;
 use thiserror::Error;
 
 use crate::config::RuntimeConfig;
-use crate::hal::SensorFrame;
-use crate::stance::{
-    LOCOMOTION_ACTION_SCALE, RECOVERY_ACTION_SCALE, clamp_joint_targets, default_joint_pos,
-};
 
 pub const LOCOMOTION_OBS_DIM: usize = 71;
 pub const RECOVERY_OBS_DIM: usize = 66;
@@ -325,8 +326,11 @@ impl PolicyEvaluator for ZeroPolicyEvaluator {
 
 #[cfg(test)]
 mod tests {
+    use thingdroid_core::stance::{
+        FLAT_PALM_Q, Q_MAX, Q_MIN, Q_TARGET_MARGIN_RAD, target_projected_gravity,
+    };
+
     use super::*;
-    use crate::stance::{FLAT_PALM_Q, Q_MAX, Q_MIN, Q_TARGET_MARGIN_RAD, target_projected_gravity};
 
     #[test]
     fn observation_packing_standing_gate_and_joint_clamping() {

@@ -3073,18 +3073,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "thingdroid-core"
+name = "thingdroid-control"
 version = "0.1.0"
 dependencies = [
  "ort",
  "serde",
  "serde_json",
+ "thingdroid-core",
  "thingdroid-ipc",
  "thiserror 2.0.21",
  "tokio",
  "toml",
  "tracing",
  "zenoh",
+]
+
+[[package]]
+name = "thingdroid-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3107,6 +3116,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "thingdroid-core",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3121,6 +3131,7 @@ dependencies = [
  "clap",
  "serde",
  "serde_json",
+ "thingdroid-control",
  "thingdroid-core",
  "thingdroid-ipc",
  "tokio",
@@ -3137,6 +3148,7 @@ dependencies = [
  "crossterm",
  "gilrs",
  "serde_json",
+ "thingdroid-core",
  "thingdroid-ipc",
  "tokio",
  "tracing",

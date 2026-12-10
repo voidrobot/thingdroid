@@ -2,15 +2,15 @@
 
 use std::time::Duration;
 
+use thingdroid_core::NUM_JOINTS;
+use thingdroid_core::hal::{ActuatorCmd, HalError, RobotHal, SensorFrame};
 use thingdroid_ipc::{
     HAL_PROTOCOL_VERSION, HalHelloReq, HalHelloResp, HalStepReq, HalStepResp, KEY_HAL_HELLO,
-    KEY_HAL_STEP, NUM_JOINTS,
+    KEY_HAL_STEP,
 };
 use tokio::runtime::Handle;
 use zenoh::Session;
 use zenoh::query::ConsolidationMode;
-
-use crate::hal::{ActuatorCmd, HalError, RobotHal, SensorFrame};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
 

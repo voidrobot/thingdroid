@@ -12,9 +12,10 @@ use clap::Parser;
 use crossterm::event::{self, Event as KeyEvt, KeyCode, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use gilrs::{Axis, Button, EventType, Gilrs};
+use thingdroid_core::LocomotionMode;
 use thingdroid_ipc::{
-    CmdVel, DEFAULT_ZENOH_ENDPOINT, KEY_CMD_MODE, KEY_CMD_VEL, KEY_STATE, LocomotionMode,
-    ModeCommand, RobotTelemetry, open_client_session_with_retry,
+    CmdVel, DEFAULT_ZENOH_ENDPOINT, KEY_CMD_MODE, KEY_CMD_VEL, KEY_STATE, ModeCommand,
+    RobotTelemetry, open_client_session_with_retry,
 };
 use tracing::{info, warn};
 

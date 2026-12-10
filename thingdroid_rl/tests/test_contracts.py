@@ -128,15 +128,13 @@ def test_cem_reference_gaits_all_profiles_and_directions(profile) -> None:
 
 def test_python_rust_runtime_stance_and_policy_parity() -> None:
     """Verify key Python RL constants match Rust `thingdroid_runtime` (`stance.rs` & `policy.rs`)."""
-    runtime_core = (
+    runtime_crates = (
         Path(__file__).resolve().parents[2]
         / "thingdroid_runtime"
         / "crates"
-        / "thingdroid-core"
-        / "src"
     )
-    stance_rs = runtime_core / "stance.rs"
-    policy_rs = runtime_core / "policy.rs"
+    stance_rs = runtime_crates / "thingdroid-core" / "src" / "stance.rs"
+    policy_rs = runtime_crates / "thingdroid-control" / "src" / "policy.rs"
     if not stance_rs.is_file() or not policy_rs.is_file():
         pytest.skip("thingdroid_runtime not present alongside thingdroid_rl")
 

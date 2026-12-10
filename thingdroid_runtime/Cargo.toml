@@ -1,8 +1,9 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/thingdroid-ipc",
     "crates/thingdroid-core",
+    "crates/thingdroid-ipc",
+    "crates/thingdroid-control",
     "crates/thingdroid-robotd",
     "crates/thingdroid-falld",
     "crates/thingdroid-teleop",
