@@ -11,7 +11,7 @@ use clap::{Parser, ValueEnum};
 use thingdroid_control::config::RuntimeConfig;
 use thingdroid_control::fsm::{FaultReason, FsmConfig, StateMachine};
 use thingdroid_control::hal::{
-    ActuatorCmd, FakeHal, HalError, RealHandHal, RobotHal, SensorFrame, SimHal,
+    ActuatorCmd, FakeHal, HalError, RealHandConfig, RealHandHal, RobotHal, SensorFrame, SimHal,
 };
 use thingdroid_control::policy::{OnnxPolicyBank, PolicyEvaluator, ZeroPolicyEvaluator};
 use thingdroid_core::StateName;
@@ -47,10 +47,14 @@ struct Args {
     socket: Option<String>,
     #[arg(long)]
     no_auto_recover: bool,
-    #[arg(long, default_value = "127.0.0.1")]
-    real_host: String,
-    #[arg(long, default_value_t = 5000)]
-    real_port: u16,
+    #[arg(long)]
+    real_host: Option<String>,
+    #[arg(long)]
+    real_motion_port: Option<u16>,
+    #[arg(long)]
+    real_mgmt_port: Option<u16>,
+    #[arg(long)]
+    real_skip_mgmt_init: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -65,12 +69,11 @@ async fn connect_hal(
     backend: BackendArg,
     session: zenoh::Session,
     rt_handle: tokio::runtime::Handle,
-    real_host: String,
-    real_port: u16,
+    real_cfg: RealHandConfig,
 ) -> Result<Box<dyn RobotHal>, HalError> {
     let mut hal: Box<dyn RobotHal> = match backend {
         BackendArg::Sim => Box::new(SimHal::new(session, rt_handle)),
-        BackendArg::Real => Box::new(RealHandHal::new(real_host, real_port)),
+        BackendArg::Real => Box::new(RealHandHal::from_config(real_cfg)),
         BackendArg::Fake => Box::new(FakeHal::flat_palm()),
     };
     let is_real = matches!(backend, BackendArg::Real);
@@ -391,14 +394,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Err(e) => return Err(e.into()),
     };
 
-    let hal = connect_hal(
-        args.backend,
-        session.clone(),
-        rt_handle,
-        args.real_host,
-        args.real_port,
-    )
-    .await?;
+    if matches!(args.backend, BackendArg::Real) && !RealHandHal::is_supported() {
+        warn!(
+            "thingdroid-robotd was built in simulation-only mode (ah-v6-sdk >= 0.3.0 not installed at build time)"
+        );
+    }
+
+    let mut real_cfg = cfg.real_hand.clone();
+    real_cfg.initial_kp = cfg.kp;
+    real_cfg.control_hz = cfg.control_hz;
+    if let Some(host) = args.real_host {
+        real_cfg.host = host;
+    }
+    if let Some(port) = args.real_motion_port {
+        real_cfg.motion_port = port;
+    }
+    if let Some(port) = args.real_mgmt_port {
+        real_cfg.mgmt_port = port;
+    }
+    if args.real_skip_mgmt_init {
+        real_cfg.skip_mgmt_init = true;
+    }
+
+    let hal = connect_hal(args.backend, session.clone(), rt_handle, real_cfg).await?;
 
     let cmd_vel_slot: StampedSlot<CmdVel> = Arc::new(ArcSwap::from_pointee(None));
     let fall_slot: StampedSlot<FallStatus> = Arc::new(ArcSwap::from_pointee(None));

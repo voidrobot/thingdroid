@@ -26,3 +26,15 @@ recovery_hermit_crab = "recovery_hermit_crab/policy.onnx"
 recovery_spider = "recovery_spider/policy.onnx"
 recovery_crab = "recovery_crab/policy.onnx"
 recovery_thing = "recovery_thing/policy.onnx"
+
+# Real Allegro Hand V6 Force hardware settings (FastMotion UDP, OpMode 5)
+[real_hand]
+host = "192.168.1.100"
+motion_port = 502
+mgmt_port = 5000
+timeout_ms = 50
+init_timeout_ms = 1500
+pacing_enabled = true
+skip_mgmt_init = false
+enable_telemetry_broadcast = false
+imu_axis_map = ["+x", "+y", "+z"]

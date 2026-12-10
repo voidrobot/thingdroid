@@ -1,54 +1,1103 @@
-//! Placeholder HAL for real Allegro Hand V6 Force hardware (`ah_v6_core` UDP 300 Hz, OpMode 5).
+//! Real Allegro Hand V6 Force hardware HAL (`libah_v6_core` FastMotion UDP, OpMode 5).
 //!
-//! Hardware contract to implement in Stage 2:
-//! - Transport: `HandFastMotion` UDP at 300 Hz (Bridge mode `OpMode 5`: current-limited position).
-//! - Gains: P-only (`Ki = 0`, `Kd = 0`) with fixed `position_p_gain` and phase-current ceiling `max_current_a`.
-//! - Sensors: 20 Dynamixel XC330-T288-T `joint_positions_rad`/`joint_velocities_rad_s` + onboard BNO055 IMU (`imu_ang_vel_rad_s`, `projected_gravity_body`).
+//! Automatically enabled when `build.rs` detects system-installed `ah_v6_core >= 0.3.0`
+//! (`cfg(has_ah_v6_core)`). When the SDK is absent at build time, compiles cleanly into
+//! a simulation-only stub so `SimHal` and `FakeHal` remain usable without build errors.
 
+use serde::Deserialize;
+use thingdroid_core::NUM_JOINTS;
 use thingdroid_core::hal::{ActuatorCmd, HalError, RobotHal, SensorFrame};
 
-#[derive(Debug, Clone)]
-pub struct RealHandHal {
-    pub host: String,
-    pub port: u16,
+#[cfg(has_ah_v6_core)]
+use std::time::{Duration, Instant};
+
+#[cfg(has_ah_v6_core)]
+use crate::hal::ah_v6_ffi::{
+    FastStepCmd, FastStepResult, HandFastMotion, HandOptions, HandType, JointStatusBitmask,
+    MgmtClient, MotionProtocol, OpMode, SystemMode, configure_realtime_thread,
+};
+
+const MAX_SAFE_CURRENT_MA: f64 = 1000.0;
+const QUAT_NORM_EPS: f64 = 1e-6;
+#[cfg(has_ah_v6_core)]
+const ALL_FINGERS_VALID_MASK: u8 = 0x1F;
+#[cfg(has_ah_v6_core)]
+const SPIN_WAIT_MARGIN: Duration = Duration::from_micros(250);
+#[cfg(has_ah_v6_core)]
+const PRE_READ_MARGIN: Duration = Duration::from_micros(1000);
+#[cfg(has_ah_v6_core)]
+const MGMT_REBIND_DELAY: Duration = Duration::from_millis(200);
+
+/// Signed orthogonal axis permutation mapping raw IMU vectors into `root_body` frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImuAxisMap {
+    axes: [(usize, f64); 3],
 }
 
-impl RealHandHal {
-    pub fn new(host: impl Into<String>, port: u16) -> Self {
+impl ImuAxisMap {
+    pub const fn identity() -> Self {
         Self {
-            host: host.into(),
-            port,
+            axes: [(0, 1.0), (1, 1.0), (2, 1.0)],
+        }
+    }
+
+    /// Parse a 3-axis specification such as `["+x", "+y", "+z"]` or `["-y", "+x", "+z"]`.
+    /// Rejects unknown labels or duplicate source axes.
+    pub fn parse(spec: &[String; 3]) -> Result<Self, String> {
+        let mut axes = [(0usize, 1.0f64); 3];
+        let mut used = [false; 3];
+        for (dst, token) in spec.iter().enumerate() {
+            let trimmed = token.trim().to_ascii_lowercase();
+            let (sign, axis_char) = match trimmed.as_str() {
+                "+x" | "x" => (1.0, 0),
+                "-x" => (-1.0, 0),
+                "+y" | "y" => (1.0, 1),
+                "-y" => (-1.0, 1),
+                "+z" | "z" => (1.0, 2),
+                "-z" => (-1.0, 2),
+                _ => {
+                    return Err(format!(
+                        "invalid imu_axis_map entry '{token}' at index {dst}; expected one of +x/-x/+y/-y/+z/-z"
+                    ));
+                }
+            };
+            if used[axis_char] {
+                return Err(format!(
+                    "duplicate source axis in imu_axis_map: {:?}",
+                    spec
+                ));
+            }
+            used[axis_char] = true;
+            axes[dst] = (axis_char, sign);
+        }
+        Ok(Self { axes })
+    }
+
+    #[inline]
+    pub fn apply(&self, v: [f64; 3]) -> [f64; 3] {
+        [
+            v[self.axes[0].0] * self.axes[0].1,
+            v[self.axes[1].0] * self.axes[1].1,
+            v[self.axes[2].0] * self.axes[2].1,
+        ]
+    }
+}
+
+impl Default for ImuAxisMap {
+    fn default() -> Self {
+        Self::identity()
+    }
+}
+
+fn default_host() -> String {
+    "192.168.1.100".to_string()
+}
+fn default_motion_port() -> u16 {
+    502
+}
+fn default_mgmt_port() -> u16 {
+    5000
+}
+fn default_timeout_ms() -> u32 {
+    50
+}
+fn default_init_timeout_ms() -> u32 {
+    1500
+}
+fn default_control_hz() -> u32 {
+    50
+}
+fn default_true() -> bool {
+    true
+}
+fn default_initial_kp() -> u16 {
+    600
+}
+fn default_joint_signs() -> [f64; NUM_JOINTS] {
+    [1.0; NUM_JOINTS]
+}
+fn default_joint_offsets_rad() -> [f64; NUM_JOINTS] {
+    [0.0; NUM_JOINTS]
+}
+fn default_imu_axis_map() -> [String; 3] {
+    ["+x".to_string(), "+y".to_string(), "+z".to_string()]
+}
+
+/// Configuration for [`RealHandHal`] (loaded from `[real_hand]` in `default.toml` and/or CLI).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct RealHandConfig {
+    #[serde(default = "default_host")]
+    pub host: String,
+    #[serde(default = "default_motion_port")]
+    pub motion_port: u16,
+    #[serde(default = "default_mgmt_port")]
+    pub mgmt_port: u16,
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u32,
+    #[serde(default = "default_init_timeout_ms")]
+    pub init_timeout_ms: u32,
+    #[serde(default = "default_control_hz")]
+    pub control_hz: u32,
+    #[serde(default = "default_true")]
+    pub pacing_enabled: bool,
+    #[serde(default)]
+    pub skip_mgmt_init: bool,
+    #[serde(default)]
+    pub enable_telemetry_broadcast: bool,
+    #[serde(default)]
+    pub rt_cpu_core: Option<i32>,
+    #[serde(default)]
+    pub rt_sched_fifo_priority: Option<i32>,
+    #[serde(default)]
+    pub rt_lock_memory: bool,
+    #[serde(default = "default_initial_kp")]
+    pub initial_kp: u16,
+    #[serde(default = "default_joint_signs")]
+    pub joint_signs: [f64; NUM_JOINTS],
+    #[serde(default = "default_joint_offsets_rad")]
+    pub joint_offsets_rad: [f64; NUM_JOINTS],
+    #[serde(default = "default_imu_axis_map")]
+    pub imu_axis_map: [String; 3],
+}
+
+impl Default for RealHandConfig {
+    fn default() -> Self {
+        Self {
+            host: default_host(),
+            motion_port: default_motion_port(),
+            mgmt_port: default_mgmt_port(),
+            timeout_ms: default_timeout_ms(),
+            init_timeout_ms: default_init_timeout_ms(),
+            control_hz: default_control_hz(),
+            pacing_enabled: true,
+            skip_mgmt_init: false,
+            enable_telemetry_broadcast: false,
+            rt_cpu_core: None,
+            rt_sched_fifo_priority: None,
+            rt_lock_memory: false,
+            initial_kp: default_initial_kp(),
+            joint_signs: default_joint_signs(),
+            joint_offsets_rad: default_joint_offsets_rad(),
+            imu_axis_map: default_imu_axis_map(),
         }
     }
 }
 
+/// Compute unit gravity vector `[0, 0, -1]` projected into IMU body frame from `quat_wxyz`.
+pub fn quat_wxyz_to_projected_gravity(q: [f64; 4]) -> Result<[f64; 3], HalError> {
+    let norm_sq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if !norm_sq.is_finite() || norm_sq < QUAT_NORM_EPS * QUAT_NORM_EPS {
+        return Err(HalError::Comm(format!(
+            "invalid IMU quaternion norm^2={norm_sq}"
+        )));
+    }
+    let inv = norm_sq.sqrt().recip();
+    let (w, x, y, z) = (q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv);
+    Ok([
+        2.0 * (w * y - x * z),
+        -2.0 * (y * z + w * x),
+        -(1.0 - 2.0 * (x * x + y * y)),
+    ])
+}
+
+/// Convert phase-current ceiling in amperes to safe `i16` milliamperes (`0..=1000 mA`).
+#[inline]
+pub fn clamp_current_ma(max_current_a: f64, torque_enabled: bool) -> i16 {
+    if !torque_enabled || !max_current_a.is_finite() || max_current_a <= 0.0 {
+        return 0;
+    }
+    (max_current_a * 1000.0)
+        .round()
+        .clamp(0.0, MAX_SAFE_CURRENT_MA) as i16
+}
+
+/// Pack 16-bit firmware `fault_flags` (upper) and 14-bit `joint_status` error mask (lower).
+#[inline]
+pub const fn pack_hardware_fault(fault_flags: u16, joint_status_raw: u16) -> u32 {
+    ((fault_flags as u32) << 16) | ((joint_status_raw & 0x3FFF) as u32)
+}
+
+pub struct RealHandHal {
+    config: RealHandConfig,
+    #[cfg(has_ah_v6_core)]
+    hand: Option<HandFastMotion>,
+    #[cfg(has_ah_v6_core)]
+    axis_map: ImuAxisMap,
+    #[cfg(has_ah_v6_core)]
+    applied_kp: u16,
+    #[cfg(has_ah_v6_core)]
+    rt_configured: bool,
+    #[cfg(has_ah_v6_core)]
+    prev_sample_positions_rad: [f64; NUM_JOINTS],
+    #[cfg(has_ah_v6_core)]
+    prev_sample_at: Option<Instant>,
+    #[cfg(has_ah_v6_core)]
+    prev_velocities_rad_s: [f64; NUM_JOINTS],
+    #[cfg(has_ah_v6_core)]
+    next_deadline: Option<Instant>,
+    #[cfg(has_ah_v6_core)]
+    last_rtt_us: u32,
+}
+
+impl RealHandHal {
+    /// Returns `true` if `libah_v6_core >= 0.3.0` was detected at build time.
+    pub const fn is_supported() -> bool {
+        cfg!(has_ah_v6_core)
+    }
+
+    pub fn new(host: impl Into<String>, motion_port: u16) -> Self {
+        let config = RealHandConfig {
+            host: host.into(),
+            motion_port,
+            ..RealHandConfig::default()
+        };
+        Self::from_config(config)
+    }
+
+    pub fn from_config(config: RealHandConfig) -> Self {
+        Self {
+            config,
+            #[cfg(has_ah_v6_core)]
+            hand: None,
+            #[cfg(has_ah_v6_core)]
+            axis_map: ImuAxisMap::identity(),
+            #[cfg(has_ah_v6_core)]
+            applied_kp: 0,
+            #[cfg(has_ah_v6_core)]
+            rt_configured: false,
+            #[cfg(has_ah_v6_core)]
+            prev_sample_positions_rad: [0.0; NUM_JOINTS],
+            #[cfg(has_ah_v6_core)]
+            prev_sample_at: None,
+            #[cfg(has_ah_v6_core)]
+            prev_velocities_rad_s: [0.0; NUM_JOINTS],
+            #[cfg(has_ah_v6_core)]
+            next_deadline: None,
+            #[cfg(has_ah_v6_core)]
+            last_rtt_us: 0,
+        }
+    }
+
+    pub fn config(&self) -> &RealHandConfig {
+        &self.config
+    }
+
+    #[cfg(has_ah_v6_core)]
+    pub fn last_rtt_us(&self) -> u32 {
+        self.last_rtt_us
+    }
+
+    #[cfg(not(has_ah_v6_core))]
+    pub fn last_rtt_us(&self) -> u32 {
+        0
+    }
+
+    /// Read a passive torque-OFF sensor snapshot without sending actuator targets.
+    /// Used by `thingdroid-hal-check` for safe joint and IMU axis verification.
+    #[cfg(has_ah_v6_core)]
+    pub fn read_passive_frame(&mut self) -> Result<SensorFrame, HalError> {
+        let res = {
+            let hand = self
+                .hand
+                .as_mut()
+                .ok_or_else(|| HalError::Comm("RealHandHal not connected (call hello first)".into()))?;
+            hand.read_full_state()
+                .map_err(|e| HalError::Comm(format!("FastMotion read_full_state failed: {e}")))?
+        };
+        self.last_rtt_us = res.rtt_us;
+        self.check_feedback_health(&res)?;
+        self.build_sensor_frame(&res, Instant::now())
+    }
+
+    #[cfg(not(has_ah_v6_core))]
+    pub fn read_passive_frame(&mut self) -> Result<SensorFrame, HalError> {
+        Err(HalError::NotImplemented(
+            "ah-v6-sdk not installed at build time; simulation-only build",
+        ))
+    }
+
+    #[cfg(has_ah_v6_core)]
+    fn control_period(&self) -> Duration {
+        let hz = self.config.control_hz.max(1) as f64;
+        Duration::from_secs_f64(1.0 / hz)
+    }
+
+    #[cfg(has_ah_v6_core)]
+    fn maybe_configure_realtime_thread(&mut self) {
+        if self.rt_configured {
+            return;
+        }
+        self.rt_configured = true;
+        if self.config.rt_cpu_core.is_none()
+            && self.config.rt_sched_fifo_priority.is_none()
+            && !self.config.rt_lock_memory
+        {
+            return;
+        }
+        if let Err(e) = configure_realtime_thread(
+            self.config.rt_cpu_core,
+            self.config.rt_sched_fifo_priority,
+            self.config.rt_lock_memory,
+        ) {
+            tracing::warn!(
+                cpu_core = ?self.config.rt_cpu_core,
+                fifo_prio = ?self.config.rt_sched_fifo_priority,
+                lock_memory = self.config.rt_lock_memory,
+                "realtime thread configuration failed (continuing non-RT): {e}"
+            );
+        }
+    }
+
+    #[cfg(has_ah_v6_core)]
+    fn check_feedback_health(&self, res: &FastStepResult) -> Result<(), HalError> {
+        if res.finger_valid != ALL_FINGERS_VALID_MASK {
+            return Err(HalError::Comm(format!(
+                "incomplete finger telemetry mask: expected 0x{:02X}, got 0x{:02X}",
+                ALL_FINGERS_VALID_MASK, res.finger_valid
+            )));
+        }
+        let packed = pack_hardware_fault(res.fault_flags, res.joint_status.0);
+        if packed != 0 {
+            return Err(HalError::HardwareFault(packed));
+        }
+        Ok(())
+    }
+
+    #[cfg(has_ah_v6_core)]
+    fn apply_joint_forward(&self, hw_positions: [f64; NUM_JOINTS]) -> [f64; NUM_JOINTS] {
+        let mut out = [0.0; NUM_JOINTS];
+        for i in 0..NUM_JOINTS {
+            out[i] = hw_positions[i] * self.config.joint_signs[i] + self.config.joint_offsets_rad[i];
+        }
+        out
+    }
+
+    #[cfg(has_ah_v6_core)]
+    fn apply_joint_inverse(&self, body_targets: [f64; NUM_JOINTS]) -> [f64; NUM_JOINTS] {
+        let mut out = [0.0; NUM_JOINTS];
+        for i in 0..NUM_JOINTS {
+            let sign = if self.config.joint_signs[i] < 0.0 {
+                -1.0
+            } else {
+                1.0
+            };
+            out[i] = (body_targets[i] - self.config.joint_offsets_rad[i]) * sign;
+        }
+        out
+    }
+
+    #[cfg(has_ah_v6_core)]
+    fn build_sensor_frame(
+        &mut self,
+        res: &FastStepResult,
+        sample_at: Instant,
+    ) -> Result<SensorFrame, HalError> {
+        let positions = self.apply_joint_forward(res.positions_rad);
+
+        // Compute clean 50 Hz finite-difference velocities on the fresh sensor sample,
+        // then deliver 1-step lagged velocities `dq[t - 1]` to match the RL training contract.
+        let lagged_velocities = self.prev_velocities_rad_s;
+        let mut current_velocities = [0.0; NUM_JOINTS];
+        if let Some(prev_at) = self.prev_sample_at {
+            let dt = sample_at.saturating_duration_since(prev_at).as_secs_f64();
+            if dt > 1e-6 {
+                for i in 0..NUM_JOINTS {
+                    current_velocities[i] = (positions[i] - self.prev_sample_positions_rad[i]) / dt;
+                }
+            }
+        }
+        self.prev_sample_positions_rad = positions;
+        self.prev_sample_at = Some(sample_at);
+        self.prev_velocities_rad_s = current_velocities;
+
+        let raw_gravity = quat_wxyz_to_projected_gravity(res.imu_quat_wxyz)?;
+        let projected_gravity_body = self.axis_map.apply(raw_gravity);
+        let imu_ang_vel_rad_s = self.axis_map.apply(res.imu_gyro_rad_s);
+        let fault_flags = pack_hardware_fault(
+            res.fault_flags,
+            res.joint_status.0 & JointStatusBitmask::ERROR_MASK,
+        );
+
+        let frame = SensorFrame {
+            joint_positions_rad: positions,
+            joint_velocities_rad_s: lagged_velocities,
+            imu_ang_vel_rad_s,
+            projected_gravity_body,
+            fault_flags,
+        };
+        if !frame.is_finite() {
+            return Err(HalError::Comm(
+                "non-finite sensor values received from Allegro Hand V6".into(),
+            ));
+        }
+        Ok(frame)
+    }
+
+    #[cfg(has_ah_v6_core)]
+    fn pace_until(&self, target: Instant) {
+        let now = Instant::now();
+        if now >= target {
+            return;
+        }
+        let remaining = target - now;
+        if let Some(sleep_dur) = remaining.checked_sub(SPIN_WAIT_MARGIN) {
+            std::thread::sleep(sleep_dur);
+        }
+        while Instant::now() < target {
+            std::hint::spin_loop();
+        }
+    }
+}
+
+#[cfg(has_ah_v6_core)]
+impl RobotHal for RealHandHal {
+    fn hello(&mut self) -> Result<(), HalError> {
+        self.axis_map = ImuAxisMap::parse(&self.config.imu_axis_map)
+            .map_err(|e| HalError::Comm(format!("invalid RealHandConfig: {e}")))?;
+
+        if !self.config.skip_mgmt_init {
+            let mut mgmt = MgmtClient::connect(
+                &self.config.host,
+                self.config.mgmt_port,
+                self.config.init_timeout_ms,
+            )
+            .map_err(|e| HalError::Comm(format!("HandMgmt TCP connect failed: {e}")))?;
+
+            match mgmt.get_build_info() {
+                Ok(info) => {
+                    tracing::info!(
+                        host = %self.config.host,
+                        fw = %format!("{}.{}.{}", info.semver_major, info.semver_minor, info.semver_patch),
+                        sha = %info.git_sha,
+                        serial = %info.serial_number,
+                        "HandMgmt connected"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!("HandMgmt get_build_info failed (continuing): {e}");
+                }
+            }
+
+            mgmt.set_system_mode(SystemMode::Bridge)
+                .map_err(|e| HalError::Comm(format!("HandMgmt set_system_mode(Bridge) failed: {e}")))?;
+            mgmt.set_motion_protocol(MotionProtocol::FastMotionUdp)
+                .map_err(|e| {
+                    HalError::Comm(format!(
+                        "HandMgmt set_motion_protocol(FastMotionUdp) failed: {e}"
+                    ))
+                })?;
+            drop(mgmt);
+            std::thread::sleep(MGMT_REBIND_DELAY);
+        }
+
+        let opts = HandOptions {
+            ip_address: self.config.host.clone(),
+            motion_port: self.config.motion_port,
+            mgmt_port: self.config.mgmt_port,
+            slave_id: 1,
+            timeout_ms: self.config.timeout_ms,
+            enable_telemetry_broadcast: self.config.enable_telemetry_broadcast,
+            telemetry_namespace: "thingdroid".to_string(),
+            telemetry_domain_id: 0,
+            enable_mgmt_polling: false,
+        };
+
+        let mut hand = HandFastMotion::connect(&opts)
+            .map_err(|e| HalError::Comm(format!("FastMotion UDP connect failed: {e}")))?;
+
+        let dev = hand
+            .device_info()
+            .map_err(|e| HalError::Comm(format!("FastMotion device_info failed: {e}")))?;
+        if dev.hand_type != Some(HandType::Right) {
+            return Err(HalError::ProtocolMismatch {
+                expected: "HandType::Right (1)".to_string(),
+                got: format!("{:?} (raw={})", dev.hand_type, dev.hand_type_raw),
+            });
+        }
+
+        let kp = self.config.initial_kp;
+        hand.set_pid_gains(&[kp; NUM_JOINTS], &[0; NUM_JOINTS], &[0; NUM_JOINTS])
+            .map_err(|e| HalError::Comm(format!("FastMotion set_pid_gains failed: {e}")))?;
+
+        let init = hand
+            .read_full_state()
+            .map_err(|e| HalError::Comm(format!("FastMotion initial read_full_state failed: {e}")))?;
+
+        self.applied_kp = kp;
+        self.last_rtt_us = init.rtt_us;
+        self.prev_sample_positions_rad = self.apply_joint_forward(init.positions_rad);
+        self.prev_sample_at = Some(Instant::now());
+        self.prev_velocities_rad_s = [0.0; NUM_JOINTS];
+        self.next_deadline = None;
+        self.hand = Some(hand);
+
+        tracing::info!(
+            host = %self.config.host,
+            motion_port = self.config.motion_port,
+            fw = format_args!("0x{:04X}", dev.firmware_version),
+            serial = %dev.serial_number,
+            kp,
+            rtt_us = init.rtt_us,
+            "RealHandHal FastMotion UDP handshake succeeded"
+        );
+        Ok(())
+    }
+
+    fn step(&mut self, cmd: &ActuatorCmd) -> Result<SensorFrame, HalError> {
+        self.maybe_configure_realtime_thread();
+
+        if cmd.position_p_gain != self.applied_kp {
+            let kp = cmd.position_p_gain;
+            let hand = self
+                .hand
+                .as_mut()
+                .ok_or_else(|| HalError::Comm("RealHandHal not connected".into()))?;
+            hand.set_pid_gains(&[kp; NUM_JOINTS], &[0; NUM_JOINTS], &[0; NUM_JOINTS])
+                .map_err(|e| HalError::Comm(format!("FastMotion set_pid_gains failed: {e}")))?;
+            self.applied_kp = kp;
+        }
+
+        let goal_positions_rad = self.apply_joint_inverse(cmd.target_positions_rad);
+        let cur_ma = clamp_current_ma(cmd.max_current_a, cmd.torque_enabled);
+        let fast_cmd = FastStepCmd {
+            goal_positions_rad,
+            goal_currents_ma: [cur_ma; NUM_JOINTS],
+            torque_enabled: cmd.torque_enabled,
+            estop: false,
+            op_mode: OpMode::PositionControl,
+        };
+
+        // 1. Immediately actuate newly computed command (zero idle latency after inference).
+        let step_res = {
+            let hand = self
+                .hand
+                .as_mut()
+                .ok_or_else(|| HalError::Comm("RealHandHal not connected".into()))?;
+            hand.step_full(&fast_cmd)
+                .map_err(|e| HalError::Comm(format!("FastMotion step_full failed: {e}")))?
+        };
+        self.last_rtt_us = step_res.rtt_us;
+        self.check_feedback_health(&step_res)?;
+
+        // 2. When pacing is enabled, wait until just before the next 50 Hz tick boundary,
+        //    then fetch a fresh sensor snapshot so the next policy inference -> actuation
+        //    executes back-to-back with ~1-2 ms total latency.
+        if self.config.pacing_enabled {
+            let period = self.control_period();
+            let now = Instant::now();
+            let deadline = match self.next_deadline {
+                Some(prev) if prev + period > now => prev + period,
+                _ => now + period,
+            };
+            self.next_deadline = Some(deadline);
+
+            let read_target = deadline.checked_sub(PRE_READ_MARGIN).unwrap_or(deadline);
+            self.pace_until(read_target);
+
+            let fresh = {
+                let hand = self
+                    .hand
+                    .as_mut()
+                    .ok_or_else(|| HalError::Comm("RealHandHal not connected".into()))?;
+                hand.read_full_state()
+                    .map_err(|e| HalError::Comm(format!("FastMotion read_full_state failed: {e}")))?
+            };
+            self.last_rtt_us = fresh.rtt_us;
+            self.check_feedback_health(&fresh)?;
+            self.build_sensor_frame(&fresh, Instant::now())
+        } else {
+            self.build_sensor_frame(&step_res, Instant::now())
+        }
+    }
+
+    fn set_torque(&mut self, enabled: bool) -> Result<(), HalError> {
+        let hand = self
+            .hand
+            .as_mut()
+            .ok_or_else(|| HalError::Comm("RealHandHal not connected".into()))?;
+        hand.set_torque_enabled(enabled)
+            .map_err(|e| HalError::Comm(format!("FastMotion set_torque_enabled failed: {e}")))
+    }
+
+    fn clear_fault(&mut self) -> Result<(), HalError> {
+        let res = {
+            let hand = self
+                .hand
+                .as_mut()
+                .ok_or_else(|| HalError::Comm("RealHandHal not connected".into()))?;
+            hand.set_estop(false)
+                .map_err(|e| HalError::Comm(format!("FastMotion set_estop(false) failed: {e}")))?;
+            hand.read_full_state()
+                .map_err(|e| HalError::Comm(format!("FastMotion read_full_state failed: {e}")))?
+        };
+        self.last_rtt_us = res.rtt_us;
+        self.check_feedback_health(&res)
+    }
+}
+
+#[cfg(not(has_ah_v6_core))]
 impl RobotHal for RealHandHal {
     fn hello(&mut self) -> Result<(), HalError> {
         tracing::warn!(
-            host = %self.host,
-            port = self.port,
-            "RealHandHal is a placeholder; ah_v6_core UDP 300 Hz driver is not implemented yet"
+            host = %self.config.host,
+            motion_port = self.config.motion_port,
+            "RealHandHal unavailable: ah-v6-sdk (>=0.3.0) was not installed at build time"
         );
         Err(HalError::NotImplemented(
-            "RealHandHal (ah_v6_core UDP 300 Hz OpMode 5)",
+            "ah-v6-sdk not installed at build time; simulation-only build",
         ))
     }
 
     fn step(&mut self, _cmd: &ActuatorCmd) -> Result<SensorFrame, HalError> {
         Err(HalError::NotImplemented(
-            "RealHandHal::step (ah_v6_core UDP 300 Hz OpMode 5)",
+            "ah-v6-sdk not installed at build time; simulation-only build",
         ))
     }
 
     fn set_torque(&mut self, _enabled: bool) -> Result<(), HalError> {
         Err(HalError::NotImplemented(
-            "RealHandHal::set_torque (ah_v6_core OpMode 5)",
+            "ah-v6-sdk not installed at build time; simulation-only build",
         ))
     }
 
     fn clear_fault(&mut self) -> Result<(), HalError> {
         Err(HalError::NotImplemented(
-            "RealHandHal::clear_fault (ah_v6_core OpMode 5)",
+            "ah-v6-sdk not installed at build time; simulation-only build",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imu_axis_map_parses_valid_and_rejects_duplicates() {
+        let map = ImuAxisMap::parse(&["-y".into(), "+x".into(), "-z".into()]).unwrap();
+        assert_eq!(map.apply([1.0, 2.0, 3.0]), [-2.0, 1.0, -3.0]);
+
+        assert!(ImuAxisMap::parse(&["+x".into(), "-x".into(), "+z".into()]).is_err());
+        assert!(ImuAxisMap::parse(&["+x".into(), "+w".into(), "+z".into()]).is_err());
+    }
+
+    #[test]
+    fn quat_to_projected_gravity_matches_canonical_orientations() {
+        let g_flat = quat_wxyz_to_projected_gravity([1.0, 0.0, 0.0, 0.0]).unwrap();
+        assert!((g_flat[0]).abs() < 1e-12);
+        assert!((g_flat[1]).abs() < 1e-12);
+        assert!((g_flat[2] + 1.0).abs() < 1e-12);
+
+        // +90 deg around Y -> body +X points down ([+1, 0, 0])
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let g_y90 = quat_wxyz_to_projected_gravity([s, 0.0, s, 0.0]).unwrap();
+        assert!((g_y90[0] - 1.0).abs() < 1e-12);
+        assert!(g_y90[1].abs() < 1e-12);
+        assert!(g_y90[2].abs() < 1e-12);
+
+        // Zero quaternion must fail safely
+        assert!(quat_wxyz_to_projected_gravity([0.0, 0.0, 0.0, 0.0]).is_err());
+    }
+
+    #[test]
+    fn current_clamping_and_fault_packing_invariants() {
+        assert_eq!(clamp_current_ma(0.80, false), 0);
+        assert_eq!(clamp_current_ma(0.80, true), 800);
+        assert_eq!(clamp_current_ma(1.50, true), 1000);
+        assert_eq!(clamp_current_ma(-0.5, true), 0);
+        assert_eq!(clamp_current_ma(f64::NAN, true), 0);
+
+        assert_eq!(pack_hardware_fault(0x0042, 0xC005), 0x0042_0005);
+        assert_eq!(pack_hardware_fault(0, 0xC000), 0);
+    }
+
+    #[cfg(not(has_ah_v6_core))]
+    #[test]
+    fn simulation_only_build_returns_not_implemented() {
+        assert!(!RealHandHal::is_supported());
+        let mut hal = RealHandHal::new("127.0.0.1", 502);
+        assert!(matches!(hal.hello(), Err(HalError::NotImplemented(_))));
+        let cmd = ActuatorCmd::limp([0.0; NUM_JOINTS], 600, 0.8);
+        assert!(matches!(hal.step(&cmd), Err(HalError::NotImplemented(_))));
+        assert!(matches!(hal.set_torque(false), Err(HalError::NotImplemented(_))));
+        assert!(matches!(hal.clear_fault(), Err(HalError::NotImplemented(_))));
+    }
+
+    #[cfg(has_ah_v6_core)]
+    mod mock_integration {
+        use super::*;
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, UdpSocket};
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::thread;
+
+        fn crc16_ccitt(data: &[u8]) -> u16 {
+            let mut crc: u16 = 0xFFFF;
+            for &b in data {
+                crc ^= (b as u16) << 8;
+                for _ in 0..8 {
+                    if (crc & 0x8000) != 0 {
+                        crc = (crc << 1) ^ 0x1021;
+                    } else {
+                        crc <<= 1;
+                    }
+                }
+            }
+            crc
+        }
+
+        struct MockState {
+            hand_type: u16,
+            fault_flags: u16,
+            joint_status: u16,
+            finger_valid: u8,
+            pid_writes: u32,
+            last_kp: [u16; NUM_JOINTS],
+            last_ki: [u16; NUM_JOINTS],
+            last_kd: [u16; NUM_JOINTS],
+            last_goal_cur: [i16; NUM_JOINTS],
+            saw_torque_off_write: bool,
+            saw_estop_clear: bool,
+            saw_mgmt_bridge: bool,
+            saw_mgmt_fast_udp: bool,
+        }
+
+        impl Default for MockState {
+            fn default() -> Self {
+                Self {
+                    hand_type: 1, // Right
+                    fault_flags: 0,
+                    joint_status: 0,
+                    finger_valid: 0x1F,
+                    pid_writes: 0,
+                    last_kp: [0; NUM_JOINTS],
+                    last_ki: [0; NUM_JOINTS],
+                    last_kd: [0; NUM_JOINTS],
+                    last_goal_cur: [0; NUM_JOINTS],
+                    saw_torque_off_write: false,
+                    saw_estop_clear: false,
+                    saw_mgmt_bridge: false,
+                    saw_mgmt_fast_udp: false,
+                }
+            }
+        }
+
+        struct MockHandServer {
+            mgmt_port: u16,
+            motion_port: u16,
+            stop: Arc<AtomicBool>,
+            state: Arc<Mutex<MockState>>,
+            threads: Vec<thread::JoinHandle<()>>,
+        }
+
+        impl MockHandServer {
+            fn spawn(initial: MockState) -> Self {
+                let stop = Arc::new(AtomicBool::new(false));
+                let state = Arc::new(Mutex::new(initial));
+
+                let tcp = TcpListener::bind("127.0.0.1:0").expect("bind mock TCP");
+                tcp.set_nonblocking(true).expect("nonblocking TCP");
+                let mgmt_port = tcp.local_addr().unwrap().port();
+
+                let udp = UdpSocket::bind("127.0.0.1:0").expect("bind mock UDP");
+                udp.set_read_timeout(Some(Duration::from_millis(30)))
+                    .expect("UDP timeout");
+                let motion_port = udp.local_addr().unwrap().port();
+
+                let stop_tcp = Arc::clone(&stop);
+                let state_tcp = Arc::clone(&state);
+                let tcp_thread = thread::spawn(move || {
+                    while !stop_tcp.load(Ordering::Relaxed) {
+                        match tcp.accept() {
+                            Ok((mut stream, _)) => {
+                                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                                let mut req = [0u8; 4];
+                                while stream.read_exact(&mut req).is_ok() {
+                                    if u16::from_le_bytes([req[0], req[1]]) != 0x4D47 {
+                                        break;
+                                    }
+                                    match req[2] {
+                                        0x01 => {
+                                            if req[3] == 0 {
+                                                state_tcp.lock().unwrap().saw_mgmt_bridge = true;
+                                            }
+                                            let _ = stream.write_all(&[0x47, 0x4D, 0x01, 0x00]);
+                                        }
+                                        0x02 => {
+                                            if req[3] == 1 {
+                                                state_tcp.lock().unwrap().saw_mgmt_fast_udp = true;
+                                            }
+                                            let _ = stream.write_all(&[0x47, 0x4D, 0x02, 0x00]);
+                                        }
+                                        0x04 => {
+                                            let mut resp = [0u8; 32];
+                                            resp[0..2].copy_from_slice(&0x4D47u16.to_le_bytes());
+                                            resp[2] = 0x04;
+                                            resp[12..20].copy_from_slice(b"test1234");
+                                            resp[20] = 0;
+                                            resp[21] = 3;
+                                            resp[22] = 0;
+                                            resp[24..32].copy_from_slice(b"AH6RMOCK");
+                                            let _ = stream.write_all(&resp);
+                                        }
+                                        _ => break,
+                                    }
+                                }
+                            }
+                            Err(_) => thread::sleep(Duration::from_millis(10)),
+                        }
+                    }
+                });
+
+                let stop_udp = Arc::clone(&stop);
+                let state_udp = Arc::clone(&state);
+                let udp_thread = thread::spawn(move || {
+                    let mut buf = [0u8; 256];
+                    let mut seq: u32 = 0;
+                    let tick = AtomicU32::new(0);
+                    while !stop_udp.load(Ordering::Relaxed) {
+                        let Ok((n, peer)) = udp.recv_from(&mut buf) else {
+                            continue;
+                        };
+                        if n < 16 || u16::from_le_bytes([buf[0], buf[1]]) != 0x5AA5 {
+                            continue;
+                        }
+                        let msg_type = buf[2];
+                        let status_byte = buf[3];
+                        let req_seq = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
+                        let echo_ts = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
+                        seq = seq.wrapping_add(1);
+
+                        match msg_type {
+                            0x08 if n >= 20 => {
+                                let hand_type = state_udp.lock().unwrap().hand_type;
+                                let mut resp = [0u8; 32];
+                                resp[0..2].copy_from_slice(&0x5AA5u16.to_le_bytes());
+                                resp[2] = 0x09;
+                                resp[4..8].copy_from_slice(&seq.to_le_bytes());
+                                resp[8..12].copy_from_slice(&req_seq.to_le_bytes());
+                                resp[12..16].copy_from_slice(&echo_ts.to_le_bytes());
+                                resp[16..18].copy_from_slice(&0x0001u16.to_le_bytes());
+                                resp[18..20].copy_from_slice(&0x0603u16.to_le_bytes());
+                                resp[20..22].copy_from_slice(&hand_type.to_le_bytes());
+                                resp[22..30].copy_from_slice(b"AH6RMOCK");
+                                let crc = crc16_ccitt(&resp[..30]);
+                                resp[30..32].copy_from_slice(&crc.to_le_bytes());
+                                let _ = udp.send_to(&resp, peer);
+                            }
+                            0x07 if n >= 140 => {
+                                {
+                                    let mut st = state_udp.lock().unwrap();
+                                    st.pid_writes += 1;
+                                    let mut off = 18;
+                                    for v in &mut st.last_kp {
+                                        *v = u16::from_le_bytes([buf[off], buf[off + 1]]);
+                                        off += 2;
+                                    }
+                                    for v in &mut st.last_ki {
+                                        *v = u16::from_le_bytes([buf[off], buf[off + 1]]);
+                                        off += 2;
+                                    }
+                                    for v in &mut st.last_kd {
+                                        *v = u16::from_le_bytes([buf[off], buf[off + 1]]);
+                                        off += 2;
+                                    }
+                                }
+                                let mut resp = [0u8; 20];
+                                resp[0..2].copy_from_slice(&0x5AA5u16.to_le_bytes());
+                                resp[2] = 0x05;
+                                resp[4..8].copy_from_slice(&seq.to_le_bytes());
+                                resp[8..12].copy_from_slice(&req_seq.to_le_bytes());
+                                resp[12..16].copy_from_slice(&echo_ts.to_le_bytes());
+                                let crc = crc16_ccitt(&resp[..18]);
+                                resp[18..20].copy_from_slice(&crc.to_le_bytes());
+                                let _ = udp.send_to(&resp, peer);
+                            }
+                            0x01 | 0x02 => {
+                                let (joint_status, fault_flags, finger_valid) = {
+                                    let mut st = state_udp.lock().unwrap();
+                                    if msg_type == 0x01 && n >= 98 {
+                                        for (i, dst) in st.last_goal_cur.iter_mut().enumerate() {
+                                            let off = 56 + i * 2;
+                                            *dst = i16::from_le_bytes([buf[off], buf[off + 1]]);
+                                        }
+                                    }
+                                    (st.joint_status, st.fault_flags, st.finger_valid)
+                                };
+                                let t = tick.fetch_add(1, Ordering::Relaxed) as i16 + 1;
+                                let mut resp = [0u8; 222];
+                                resp[0..2].copy_from_slice(&0x5AA5u16.to_le_bytes());
+                                resp[2] = 0x04;
+                                resp[3] = 0x01;
+                                resp[4..8].copy_from_slice(&seq.to_le_bytes());
+                                resp[8..12].copy_from_slice(&req_seq.to_le_bytes());
+                                resp[12..16].copy_from_slice(&echo_ts.to_le_bytes());
+                                resp[16..18].copy_from_slice(&joint_status.to_le_bytes());
+                                resp[18..20].copy_from_slice(&fault_flags.to_le_bytes());
+                                resp[20] = 2;
+                                resp[21] = finger_valid;
+                                for i in 0..NUM_JOINTS {
+                                    let pos = (t * 64).to_le_bytes();
+                                    resp[28 + i * 2..30 + i * 2].copy_from_slice(&pos);
+                                }
+                                // Identity quaternion w=16384 -> gravity [0, 0, -1]
+                                resp[200..202].copy_from_slice(&16384i16.to_le_bytes());
+                                // Gyro (160, -320, 480) = (10, -20, 30) dps
+                                resp[214..216].copy_from_slice(&160i16.to_le_bytes());
+                                resp[216..218].copy_from_slice(&(-320i16).to_le_bytes());
+                                resp[218..220].copy_from_slice(&480i16.to_le_bytes());
+                                let crc = crc16_ccitt(&resp[..220]);
+                                resp[220..222].copy_from_slice(&crc.to_le_bytes());
+                                let _ = udp.send_to(&resp, peer);
+                            }
+                            0x03 if n >= 98 => {
+                                {
+                                    let mut st = state_udp.lock().unwrap();
+                                    if (status_byte & 0x01) == 0 {
+                                        st.saw_torque_off_write = true;
+                                    }
+                                    if (status_byte & 0x02) == 0 {
+                                        st.saw_estop_clear = true;
+                                    }
+                                }
+                                let mut resp = [0u8; 20];
+                                resp[0..2].copy_from_slice(&0x5AA5u16.to_le_bytes());
+                                resp[2] = 0x05;
+                                resp[4..8].copy_from_slice(&seq.to_le_bytes());
+                                resp[8..12].copy_from_slice(&req_seq.to_le_bytes());
+                                resp[12..16].copy_from_slice(&echo_ts.to_le_bytes());
+                                let crc = crc16_ccitt(&resp[..18]);
+                                resp[18..20].copy_from_slice(&crc.to_le_bytes());
+                                let _ = udp.send_to(&resp, peer);
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+
+                Self {
+                    mgmt_port,
+                    motion_port,
+                    stop,
+                    state,
+                    threads: vec![tcp_thread, udp_thread],
+                }
+            }
+
+            fn config(&self) -> RealHandConfig {
+                RealHandConfig {
+                    host: "127.0.0.1".to_string(),
+                    motion_port: self.motion_port,
+                    mgmt_port: self.mgmt_port,
+                    timeout_ms: 250,
+                    init_timeout_ms: 500,
+                    pacing_enabled: false,
+                    skip_mgmt_init: false,
+                    enable_telemetry_broadcast: false,
+                    ..RealHandConfig::default()
+                }
+            }
+        }
+
+        impl Drop for MockHandServer {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::Relaxed);
+                for h in self.threads.drain(..) {
+                    let _ = h.join();
+                }
+            }
+        }
+
+        #[test]
+        fn hello_step_pid_change_lag_fault_clear_and_drop_safety() {
+            assert!(RealHandHal::is_supported());
+            let srv = MockHandServer::spawn(MockState::default());
+
+            {
+                let mut hal = RealHandHal::from_config(srv.config());
+                hal.hello().expect("hello should succeed");
+
+                {
+                    let st = srv.state.lock().unwrap();
+                    assert!(st.saw_mgmt_bridge);
+                    assert!(st.saw_mgmt_fast_udp);
+                    assert_eq!(st.pid_writes, 1);
+                    assert_eq!(st.last_kp, [600; NUM_JOINTS]);
+                    assert_eq!(st.last_ki, [0; NUM_JOINTS]);
+                    assert_eq!(st.last_kd, [0; NUM_JOINTS]);
+                }
+
+                // Step 1: torque OFF -> goal_cur must be 0 mA, PID not resent, lagged vel = 0
+                let limp = ActuatorCmd::limp([0.1; NUM_JOINTS], 600, 0.80);
+                let s1 = hal.step(&limp).expect("step 1");
+                assert_eq!(srv.state.lock().unwrap().last_goal_cur, [0; NUM_JOINTS]);
+                assert_eq!(srv.state.lock().unwrap().pid_writes, 1);
+                assert_eq!(s1.joint_velocities_rad_s, [0.0; NUM_JOINTS]);
+                assert!((s1.projected_gravity_body[2] + 1.0).abs() < 1e-6);
+                assert!(s1.is_finite());
+
+                // Step 2: torque ON with >1.0 A -> clamped to 1000 mA; kp changed to 700 -> PID resent once
+                let active = ActuatorCmd {
+                    target_positions_rad: [0.2; NUM_JOINTS],
+                    position_p_gain: 700,
+                    max_current_a: 1.50,
+                    torque_enabled: true,
+                };
+                let s2 = hal.step(&active).expect("step 2");
+                assert_eq!(srv.state.lock().unwrap().last_goal_cur, [1000; NUM_JOINTS]);
+                assert_eq!(srv.state.lock().unwrap().pid_writes, 2);
+                assert_eq!(srv.state.lock().unwrap().last_kp, [700; NUM_JOINTS]);
+                // 1-step lagged velocity from step 1 is non-zero (positions moved between init and step 1)
+                assert!(s2.joint_velocities_rad_s[0] > 0.0);
+
+                // Inject hardware fault -> step must return HardwareFault(packed)
+                {
+                    let mut st = srv.state.lock().unwrap();
+                    st.fault_flags = 0x0012;
+                    st.joint_status = 0x0005;
+                }
+                let err = hal.step(&active).unwrap_err();
+                assert!(matches!(err, HalError::HardwareFault(0x0012_0005)));
+
+                // clear_fault while hardware fault persists -> must stay Err
+                assert!(matches!(
+                    hal.clear_fault(),
+                    Err(HalError::HardwareFault(0x0012_0005))
+                ));
+                assert!(srv.state.lock().unwrap().saw_estop_clear);
+
+                // Clear hardware fault -> clear_fault succeeds
+                {
+                    let mut st = srv.state.lock().unwrap();
+                    st.fault_flags = 0;
+                    st.joint_status = 0;
+                }
+                hal.clear_fault().expect("clear_fault succeeds once cleared");
+
+                // Inject incomplete finger_valid -> Comm error
+                srv.state.lock().unwrap().finger_valid = 0x0F;
+                assert!(matches!(hal.step(&active), Err(HalError::Comm(_))));
+                srv.state.lock().unwrap().finger_valid = 0x1F;
+            }
+
+            // Drop of RealHandHal must have sent torque-OFF via HandFastMotion destructor
+            assert!(srv.state.lock().unwrap().saw_torque_off_write);
+        }
+
+        #[test]
+        fn hello_rejects_left_hand_with_protocol_mismatch() {
+            let srv = MockHandServer::spawn(MockState {
+                hand_type: 0, // Left
+                ..MockState::default()
+            });
+            let mut cfg = srv.config();
+            cfg.skip_mgmt_init = true;
+            let mut hal = RealHandHal::from_config(cfg);
+            assert!(matches!(
+                hal.hello(),
+                Err(HalError::ProtocolMismatch { .. })
+            ));
+        }
     }
 }

@@ -3077,6 +3077,7 @@ name = "thingdroid-control"
 version = "0.1.0"
 dependencies = [
  "ort",
+ "pkg-config",
  "serde",
  "thingdroid-core",
  "thingdroid-ipc",

@@ -1060,8 +1060,11 @@ mod tests {
     }
 
     #[test]
-    fn real_hand_hal_is_placeholder() {
-        let mut real = RealHandHal::new("127.0.0.1", 5000);
+    fn real_hand_hal_respects_sdk_availability() {
+        let mut real = RealHandHal::new("127.0.0.1", 1);
+        #[cfg(has_ah_v6_core)]
+        assert!(matches!(real.hello(), Err(crate::hal::HalError::Comm(_))));
+        #[cfg(not(has_ah_v6_core))]
         assert!(matches!(
             real.hello(),
             Err(crate::hal::HalError::NotImplemented(_))

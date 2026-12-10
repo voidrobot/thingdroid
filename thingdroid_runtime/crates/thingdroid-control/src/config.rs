@@ -6,6 +6,8 @@ use serde::Deserialize;
 use thingdroid_core::LocomotionMode;
 use thiserror::Error;
 
+use crate::hal::RealHandConfig;
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("failed to read config {path}: {source}")]
@@ -47,6 +49,8 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub ort_dylib_path: Option<PathBuf>,
     pub policies: PolicyPaths,
+    #[serde(default)]
+    pub real_hand: RealHandConfig,
 }
 
 impl RuntimeConfig {
