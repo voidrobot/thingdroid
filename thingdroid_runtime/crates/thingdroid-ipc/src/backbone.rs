@@ -145,11 +145,6 @@ impl<T: Topic> TopicPublisher<T> {
             .await
             .map_err(|e| IpcError::Transport(e.to_string()))
     }
-
-    /// Alias for [`Self::publish`].
-    pub async fn put(&self, message: &T) -> Result<(), IpcError> {
-        self.publish(message).await
-    }
 }
 
 /// Strongly-typed ROS-style topic subscriber (`T: Topic`).
@@ -186,11 +181,6 @@ impl<T: Topic> TopicSubscriber<T> {
             .map_err(|e| IpcError::Transport(e.to_string()))?;
         let bytes = sample.payload().to_bytes();
         Ok(serde_json::from_slice::<T>(&bytes)?)
-    }
-
-    /// Alias for [`Self::recv`].
-    pub async fn recv_async(&self) -> Result<T, IpcError> {
-        self.recv().await
     }
 }
 

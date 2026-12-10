@@ -7,7 +7,6 @@ license.workspace = true
 [dependencies]
 ort.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 thingdroid-core = { path = "../thingdroid-core" }
 thingdroid-ipc = { path = "../thingdroid-ipc" }
 thiserror.workspace = true

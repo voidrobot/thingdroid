@@ -34,18 +34,6 @@ impl FakeHal {
             fail_next_step: false,
         }
     }
-
-    pub fn at_pose(positions: [f64; NUM_JOINTS], projected_gravity: [f64; 3]) -> Self {
-        Self {
-            positions,
-            velocities: [0.0; NUM_JOINTS],
-            gyro: [0.0; 3],
-            projected_gravity,
-            fault_flags: 0,
-            torque_enabled: false,
-            fail_next_step: false,
-        }
-    }
 }
 
 impl RobotHal for FakeHal {

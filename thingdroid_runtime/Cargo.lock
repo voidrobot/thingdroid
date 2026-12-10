@@ -3078,7 +3078,6 @@ version = "0.1.0"
 dependencies = [
  "ort",
  "serde",
- "serde_json",
  "thingdroid-core",
  "thingdroid-ipc",
  "thiserror 2.0.21",
@@ -3101,13 +3100,11 @@ name = "thingdroid-falld"
 version = "0.1.0"
 dependencies = [
  "clap",
- "serde_json",
  "thingdroid-core",
  "thingdroid-ipc",
  "tokio",
  "tracing",
  "tracing-subscriber",
- "zenoh",
 ]
 
 [[package]]
@@ -3131,8 +3128,6 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "clap",
- "serde",
- "serde_json",
  "thingdroid-control",
  "thingdroid-core",
  "thingdroid-ipc",
@@ -3149,13 +3144,11 @@ dependencies = [
  "clap",
  "crossterm",
  "gilrs",
- "serde_json",
  "thingdroid-core",
  "thingdroid-ipc",
  "tokio",
  "tracing",
  "tracing-subscriber",
- "zenoh",
 ]
 
 [[package]]
