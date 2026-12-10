@@ -15,10 +15,10 @@ pub const KEY_HAL_HELLO: &str = "td/hal/hello";
 pub const KEY_HAL_STEP: &str = "td/hal/step";
 pub const KEY_SIM_DISTURB: &str = "td/sim/disturb";
 
-/// Supported locomotion/recovery gait stances.
+/// Supported locomotion and recovery modes (each selects a stance, gait frequency, and ONNX policy pair).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum GaitMode {
+pub enum LocomotionMode {
     HermitCrab,
     Spider,
     Crab,
@@ -26,17 +26,8 @@ pub enum GaitMode {
     Thing,
 }
 
-impl GaitMode {
+impl LocomotionMode {
     pub const ALL: [Self; 4] = [Self::HermitCrab, Self::Spider, Self::Crab, Self::Thing];
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Thing => Self::Spider,
-            Self::Spider => Self::Crab,
-            Self::Crab => Self::HermitCrab,
-            Self::HermitCrab => Self::Thing,
-        }
-    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -85,7 +76,7 @@ impl CmdVel {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ModeCommand {
     Stand,
-    SetGait { gait: GaitMode },
+    SetLocomotionMode { mode: LocomotionMode },
     Limp,
     Recover,
     EStop,
@@ -93,10 +84,10 @@ pub enum ModeCommand {
 }
 
 /// 50 Hz sensor frame broadcast (`robotd` -> `falld` and monitors).
-/// Includes active `gait` so `thingdroid-falld` evaluates stance-relative tilt with zero desync.
+/// Includes active `locomotion_mode` so `thingdroid-falld` evaluates stance-relative tilt with zero desync.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SensorTelemetry {
-    pub gait: GaitMode,
+    pub locomotion_mode: LocomotionMode,
     /// Measured 20-DOF joint angles (`rad`, canonical Thumb/Index/Middle/Ring/Pinky order).
     pub joint_positions_rad: [f64; NUM_JOINTS],
     /// Measured 20-DOF joint angular velocities (`rad/s`, 1-step lagged `dq[t - 1]`).
@@ -122,7 +113,7 @@ pub struct FallStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RobotTelemetry {
     pub state: StateName,
-    pub gait: GaitMode,
+    pub locomotion_mode: LocomotionMode,
     pub fault: Option<String>,
     pub cmd_vel: [f64; 3],
     pub loop_dt_ms: f64,
@@ -184,18 +175,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gait_mode_cycle_and_serde_tags() {
-        assert_eq!(GaitMode::default(), GaitMode::Thing);
-        assert_eq!(GaitMode::Thing.next(), GaitMode::Spider);
-        assert_eq!(GaitMode::Spider.next(), GaitMode::Crab);
-        assert_eq!(GaitMode::Crab.next(), GaitMode::HermitCrab);
-        assert_eq!(GaitMode::HermitCrab.next(), GaitMode::Thing);
+    fn locomotion_mode_default_and_serde_tags() {
+        assert_eq!(LocomotionMode::default(), LocomotionMode::Thing);
+        assert_eq!(LocomotionMode::ALL.len(), 4);
 
-        let cmd = ModeCommand::SetGait {
-            gait: GaitMode::Thing,
+        let cmd = ModeCommand::SetLocomotionMode {
+            mode: LocomotionMode::Thing,
         };
         let raw = serde_json::to_string(&cmd).unwrap();
-        assert_eq!(raw, r#"{"type":"set_gait","gait":"thing"}"#);
+        assert_eq!(raw, r#"{"type":"set_locomotion_mode","mode":"thing"}"#);
         assert_eq!(serde_json::from_str::<ModeCommand>(&raw).unwrap(), cmd);
 
         let d = SimDisturbCmd::ResetFlatPalm;

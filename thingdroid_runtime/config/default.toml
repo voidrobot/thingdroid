@@ -1,7 +1,7 @@
-# ThingDroid Runtime configuration (Stage 1 checkpoints, Thing default gait)
+# ThingDroid Runtime configuration (Stage 1 checkpoints, Thing default locomotion mode)
 
 zenoh_endpoint = "tcp/127.0.0.1:7447"
-default_gait = "thing"
+default_locomotion_mode = "thing"
 auto_recover = true
 control_hz = 50
 

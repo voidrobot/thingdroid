@@ -1,16 +1,16 @@
 //! Canonical 20-DOF stance joint positions, limits, and gravity vectors matching `thingdroid_rl`.
 
-use thingdroid_ipc::{GaitMode, NUM_JOINTS};
+use thingdroid_ipc::{LocomotionMode, NUM_JOINTS};
 
 pub const LOCOMOTION_ACTION_SCALE: f64 = 0.5;
 pub const RECOVERY_ACTION_SCALE: f64 = 1.5;
 pub const GAIT_FREQ_HZ: f64 = 1.2;
 pub const THING_GAIT_FREQ_HZ: f64 = 1.55;
 
-pub fn gait_freq_hz(gait: GaitMode) -> f64 {
-    match gait {
-        GaitMode::Thing => THING_GAIT_FREQ_HZ,
-        GaitMode::HermitCrab | GaitMode::Spider | GaitMode::Crab => GAIT_FREQ_HZ,
+pub fn gait_freq_hz(mode: LocomotionMode) -> f64 {
+    match mode {
+        LocomotionMode::Thing => THING_GAIT_FREQ_HZ,
+        LocomotionMode::HermitCrab | LocomotionMode::Spider | LocomotionMode::Crab => GAIT_FREQ_HZ,
     }
 }
 
@@ -58,21 +58,21 @@ pub const THING_GRAV: [f64; 3] = [0.023204, 0.505932, -0.862261];
 /// Flat palm-down initial pose (all fingers spread at q = 0).
 pub const FLAT_PALM_Q: [f64; NUM_JOINTS] = [0.0; NUM_JOINTS];
 
-pub fn default_joint_pos(gait: GaitMode) -> &'static [f64; NUM_JOINTS] {
-    match gait {
-        GaitMode::HermitCrab => &HERMIT_CRAB_Q,
-        GaitMode::Spider => &SPIDER_Q,
-        GaitMode::Crab => &CRAB_Q,
-        GaitMode::Thing => &THING_Q,
+pub fn default_joint_pos(mode: LocomotionMode) -> &'static [f64; NUM_JOINTS] {
+    match mode {
+        LocomotionMode::HermitCrab => &HERMIT_CRAB_Q,
+        LocomotionMode::Spider => &SPIDER_Q,
+        LocomotionMode::Crab => &CRAB_Q,
+        LocomotionMode::Thing => &THING_Q,
     }
 }
 
-pub fn target_projected_gravity(gait: GaitMode) -> [f64; 3] {
-    match gait {
-        GaitMode::HermitCrab => HERMIT_CRAB_GRAV,
-        GaitMode::Spider => SPIDER_GRAV,
-        GaitMode::Crab => CRAB_GRAV,
-        GaitMode::Thing => THING_GRAV,
+pub fn target_projected_gravity(mode: LocomotionMode) -> [f64; 3] {
+    match mode {
+        LocomotionMode::HermitCrab => HERMIT_CRAB_GRAV,
+        LocomotionMode::Spider => SPIDER_GRAV,
+        LocomotionMode::Crab => CRAB_GRAV,
+        LocomotionMode::Thing => THING_GRAV,
     }
 }
 
@@ -94,12 +94,12 @@ pub fn clamp_joint_targets(targets: &mut [f64; NUM_JOINTS]) {
     }
 }
 
-/// Cosine similarity between current `projected_gravity` and the gait's upright target.
-pub fn gravity_cos_sim(current: [f64; 3], gait: GaitMode) -> f64 {
+/// Cosine similarity between current `projected_gravity` and the mode's upright target.
+pub fn gravity_cos_sim(current: [f64; 3], mode: LocomotionMode) -> f64 {
     if !current.iter().all(|v| v.is_finite()) {
         return -1.0;
     }
-    let tgt = target_projected_gravity(gait);
+    let tgt = target_projected_gravity(mode);
     let norm = (current[0] * current[0] + current[1] * current[1] + current[2] * current[2]).sqrt();
     if !norm.is_finite() || norm < 1e-8 {
         return -1.0;
@@ -113,16 +113,19 @@ mod tests {
 
     #[test]
     fn gravity_cos_sim_handles_valid_and_invalid_inputs() {
-        for gait in GaitMode::ALL {
-            let g = target_projected_gravity(gait);
-            assert!((gravity_cos_sim(g, gait) - 1.0).abs() < 1e-5);
+        for mode in LocomotionMode::ALL {
+            let g = target_projected_gravity(mode);
+            assert!((gravity_cos_sim(g, mode) - 1.0).abs() < 1e-5);
             assert!(
-                (gravity_cos_sim([g[0] * 2.0, g[1] * 2.0, g[2] * 2.0], gait) - 1.0).abs() < 1e-5
+                (gravity_cos_sim([g[0] * 2.0, g[1] * 2.0, g[2] * 2.0], mode) - 1.0).abs() < 1e-5
             );
         }
-        assert_eq!(gravity_cos_sim([0.0, 0.0, 0.0], GaitMode::Spider), -1.0);
         assert_eq!(
-            gravity_cos_sim([f64::NAN, 0.0, -1.0], GaitMode::Spider),
+            gravity_cos_sim([0.0, 0.0, 0.0], LocomotionMode::Spider),
+            -1.0
+        );
+        assert_eq!(
+            gravity_cos_sim([f64::NAN, 0.0, -1.0], LocomotionMode::Spider),
             -1.0
         );
     }

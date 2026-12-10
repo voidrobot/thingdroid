@@ -151,7 +151,7 @@ def main() -> None:
             data = json.loads(bytes(sample.payload).decode("utf-8"))
             with state_lock:
                 latest_state = data
-                pair = (str(data.get("state")), str(data.get("gait")))
+                pair = (str(data.get("state")), str(data.get("locomotion_mode")))
                 if not state_history or state_history[-1] != pair:
                     state_history.append(pair)
 
@@ -184,7 +184,7 @@ def main() -> None:
                 st = get_state()
                 if st and pred(st):
                     print(
-                        f"  [PASS] {label} -> state={st.get('state')} gait={st.get('gait')} fault={st.get('fault')}",
+                        f"  [PASS] {label} -> state={st.get('state')} mode={st.get('locomotion_mode')} fault={st.get('fault')}",
                         flush=True,
                     )
                     return st
@@ -204,16 +204,16 @@ def main() -> None:
         def send_mode(payload: dict) -> None:
             pub_mode.put(json.dumps(payload).encode("utf-8"))
 
-        def drive(vx: float, vy: float, wz: float, duration_s: float, expected_gait: str, label: str) -> None:
+        def drive(vx: float, vy: float, wz: float, duration_s: float, expected_mode: str, label: str) -> None:
             print(f"  [DRIVE] {label}: vx={vx:+.2f}, vy={vy:+.2f}, wz={wz:+.2f} ({duration_s:.1f}s)", flush=True)
             t0 = time.monotonic()
             seq = 0
             while time.monotonic() - t0 < duration_s:
                 check_children(expect_falld=True)
                 st = get_state()
-                if st.get("state") != "walking" or st.get("gait") != expected_gait:
+                if st.get("state") != "walking" or st.get("locomotion_mode") != expected_mode:
                     raise AssertionError(
-                        f"Robot left Walking({expected_gait}) during '{label}': {st}"
+                        f"Robot left Walking({expected_mode}) during '{label}': {st}"
                     )
                 seq += 1
                 pub_vel.put(json.dumps({"vx": vx, "vy": vy, "wz": wz, "seq": seq}).encode("utf-8"))
@@ -221,7 +221,7 @@ def main() -> None:
 
         # Scenario 1: Initial IdleLimp + default Thing gait (flat palm q=0)
         wait_for(
-            lambda s: s.get("state") == "idle_limp" and s.get("gait") == "thing",
+            lambda s: s.get("state") == "idle_limp" and s.get("locomotion_mode") == "thing",
             timeout_s=20.0,
             label="Scenario 1: Boot IdleLimp (Thing default, flat palm)",
         )
@@ -232,7 +232,7 @@ def main() -> None:
         send_mode({"type": "stand"})
         wait_for(lambda s: s.get("state") == "recovering", timeout_s=4.0, label="Scenario 2a: Flat-palm Stand -> Recovering(Thing)")
         wait_for(
-            lambda s: s.get("state") == "walking" and s.get("gait") == "thing",
+            lambda s: s.get("state") == "walking" and s.get("locomotion_mode") == "thing",
             timeout_s=10.0,
             label="Scenario 2b: Autonomous stand-up -> Walking(Thing)",
         )
@@ -246,14 +246,14 @@ def main() -> None:
         drive(0.0, 0.0, 0.0, 0.5, "thing", "Thing Stop")
 
         # Scenario 4: Gait mode switch Thing -> Spider (verify intermediate Transitioning)
-        send_mode({"type": "set_gait", "gait": "spider"})
+        send_mode({"type": "set_locomotion_mode", "mode": "spider"})
         wait_for(
-            lambda s: s.get("state") == "transitioning" and s.get("gait") == "spider",
+            lambda s: s.get("state") == "transitioning" and s.get("locomotion_mode") == "spider",
             timeout_s=4.0,
             label="Scenario 4a: Mode switch Thing -> Transitioning(Spider)",
         )
         wait_for(
-            lambda s: s.get("state") == "walking" and s.get("gait") == "spider",
+            lambda s: s.get("state") == "walking" and s.get("locomotion_mode") == "spider",
             timeout_s=5.0,
             label="Scenario 4b: Walking(Spider) active",
         )
@@ -265,14 +265,14 @@ def main() -> None:
         drive(0.0, 0.0, 0.0, 0.5, "spider", "Spider Stop")
 
         # Scenario 5: Gait mode switch Spider -> Crab
-        send_mode({"type": "set_gait", "gait": "crab"})
+        send_mode({"type": "set_locomotion_mode", "mode": "crab"})
         wait_for(
-            lambda s: s.get("state") == "transitioning" and s.get("gait") == "crab",
+            lambda s: s.get("state") == "transitioning" and s.get("locomotion_mode") == "crab",
             timeout_s=4.0,
             label="Scenario 5a: Mode switch Spider -> Transitioning(Crab)",
         )
         wait_for(
-            lambda s: s.get("state") == "walking" and s.get("gait") == "crab",
+            lambda s: s.get("state") == "walking" and s.get("locomotion_mode") == "crab",
             timeout_s=5.0,
             label="Scenario 5b: Walking(Crab) active",
         )
@@ -282,14 +282,14 @@ def main() -> None:
         drive(0.0, 0.0, 0.0, 0.4, "crab", "Crab Stop")
 
         # Scenario 6: Gait mode switch Crab -> HermitCrab
-        send_mode({"type": "set_gait", "gait": "hermit_crab"})
+        send_mode({"type": "set_locomotion_mode", "mode": "hermit_crab"})
         wait_for(
-            lambda s: s.get("state") == "transitioning" and s.get("gait") == "hermit_crab",
+            lambda s: s.get("state") == "transitioning" and s.get("locomotion_mode") == "hermit_crab",
             timeout_s=4.0,
             label="Scenario 6a: Mode switch Crab -> Transitioning(HermitCrab)",
         )
         wait_for(
-            lambda s: s.get("state") == "walking" and s.get("gait") == "hermit_crab",
+            lambda s: s.get("state") == "walking" and s.get("locomotion_mode") == "hermit_crab",
             timeout_s=10.0,
             label="Scenario 6b: Walking(HermitCrab) active",
         )
@@ -300,9 +300,9 @@ def main() -> None:
         drive(0.0, 0.0, 0.0, 0.4, "hermit_crab", "HermitCrab Stop")
 
         # Scenario 7: Switch back to Thing -> Knock-over -> falld -> FallenLimp -> Recovering(Thing) -> Walking(Thing)
-        send_mode({"type": "set_gait", "gait": "thing"})
+        send_mode({"type": "set_locomotion_mode", "mode": "thing"})
         wait_for(
-            lambda s: s.get("state") == "walking" and s.get("gait") == "thing",
+            lambda s: s.get("state") == "walking" and s.get("locomotion_mode") == "thing",
             timeout_s=10.0,
             label="Scenario 7a: Switch back to Walking(Thing)",
         )
@@ -315,7 +315,7 @@ def main() -> None:
             label="Scenario 7b: falld detected fall -> FallenLimp",
         )
         wait_for(
-            lambda s: s.get("state") == "walking" and s.get("gait") == "thing",
+            lambda s: s.get("state") == "walking" and s.get("locomotion_mode") == "thing",
             timeout_s=12.0,
             label="Scenario 7c: Auto-recovered back to Walking(Thing)",
         )
@@ -357,7 +357,7 @@ def main() -> None:
         # Scenario 10: Stand back up -> Walking(Thing) -> Manual Limp -> IdleLimp
         send_mode({"type": "stand"})
         wait_for(
-            lambda s: s.get("state") == "walking" and s.get("gait") == "thing",
+            lambda s: s.get("state") == "walking" and s.get("locomotion_mode") == "thing",
             timeout_s=10.0,
             label="Scenario 10a: Stand back up to Walking(Thing)",
         )

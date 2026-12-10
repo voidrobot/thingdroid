@@ -13,10 +13,9 @@ use crossterm::event::{self, Event as KeyEvt, KeyCode, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use gilrs::{Axis, Button, EventType, Gilrs};
 use thingdroid_ipc::{
-    CmdVel, DEFAULT_ZENOH_ENDPOINT, GaitMode, KEY_CMD_MODE, KEY_CMD_VEL, KEY_STATE, ModeCommand,
-    RobotTelemetry, open_client_session_with_retry,
+    CmdVel, DEFAULT_ZENOH_ENDPOINT, KEY_CMD_MODE, KEY_CMD_VEL, KEY_STATE, LocomotionMode,
+    ModeCommand, RobotTelemetry, open_client_session_with_retry,
 };
-use tokio::sync::watch;
 use tracing::{info, warn};
 
 const MAX_VX: f64 = 0.10;
@@ -127,9 +126,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let vel_pub = session.declare_publisher(KEY_CMD_VEL).await?;
     let mode_pub = session.declare_publisher(KEY_CMD_MODE).await?;
     let shutdown = Arc::new(AtomicBool::new(false));
-    let (gait_tx, _gait_rx) = watch::channel(GaitMode::Thing);
 
-    // Track robot gait and print telemetry updates periodically.
+    // Print robot telemetry updates periodically.
     {
         let sub = session.declare_subscriber(KEY_STATE).await?;
         let stop = shutdown.clone();
@@ -142,11 +140,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         match serde_json::from_slice::<RobotTelemetry>(&sample.payload().to_bytes())
                         {
                             Ok(tel) => {
-                                let _ = gait_tx.send(tel.gait);
                                 if count.is_multiple_of(20) {
                                     info!(
                                         state = ?tel.state,
-                                        gait = %tel.gait.as_str(),
+                                        locomotion_mode = %tel.locomotion_mode.as_str(),
                                         fault = ?tel.fault,
                                         loop_ms = format_args!("{:.2}", tel.loop_dt_ms),
                                         "telemetry"
@@ -256,8 +253,8 @@ async fn handle_keyboard_key(
         KeyCode::Char('1') => {
             publish_mode(
                 mode_pub,
-                ModeCommand::SetGait {
-                    gait: GaitMode::HermitCrab,
+                ModeCommand::SetLocomotionMode {
+                    mode: LocomotionMode::HermitCrab,
                 },
             )
             .await?;
@@ -265,8 +262,8 @@ async fn handle_keyboard_key(
         KeyCode::Char('2') => {
             publish_mode(
                 mode_pub,
-                ModeCommand::SetGait {
-                    gait: GaitMode::Spider,
+                ModeCommand::SetLocomotionMode {
+                    mode: LocomotionMode::Spider,
                 },
             )
             .await?;
@@ -274,8 +271,8 @@ async fn handle_keyboard_key(
         KeyCode::Char('3') => {
             publish_mode(
                 mode_pub,
-                ModeCommand::SetGait {
-                    gait: GaitMode::Crab,
+                ModeCommand::SetLocomotionMode {
+                    mode: LocomotionMode::Crab,
                 },
             )
             .await?;
@@ -283,8 +280,8 @@ async fn handle_keyboard_key(
         KeyCode::Char('4') => {
             publish_mode(
                 mode_pub,
-                ModeCommand::SetGait {
-                    gait: GaitMode::Thing,
+                ModeCommand::SetLocomotionMode {
+                    mode: LocomotionMode::Thing,
                 },
             )
             .await?;
@@ -324,8 +321,8 @@ async fn handle_xbox_event(
         EventType::ButtonPressed(Button::South, _) => {
             publish_mode(
                 mode_pub,
-                ModeCommand::SetGait {
-                    gait: GaitMode::Thing,
+                ModeCommand::SetLocomotionMode {
+                    mode: LocomotionMode::Thing,
                 },
             )
             .await?;
@@ -333,8 +330,8 @@ async fn handle_xbox_event(
         EventType::ButtonPressed(Button::East, _) => {
             publish_mode(
                 mode_pub,
-                ModeCommand::SetGait {
-                    gait: GaitMode::Spider,
+                ModeCommand::SetLocomotionMode {
+                    mode: LocomotionMode::Spider,
                 },
             )
             .await?;
@@ -342,8 +339,8 @@ async fn handle_xbox_event(
         EventType::ButtonPressed(Button::West, _) => {
             publish_mode(
                 mode_pub,
-                ModeCommand::SetGait {
-                    gait: GaitMode::Crab,
+                ModeCommand::SetLocomotionMode {
+                    mode: LocomotionMode::Crab,
                 },
             )
             .await?;
@@ -351,8 +348,8 @@ async fn handle_xbox_event(
         EventType::ButtonPressed(Button::North, _) => {
             publish_mode(
                 mode_pub,
-                ModeCommand::SetGait {
-                    gait: GaitMode::HermitCrab,
+                ModeCommand::SetLocomotionMode {
+                    mode: LocomotionMode::HermitCrab,
                 },
             )
             .await?;

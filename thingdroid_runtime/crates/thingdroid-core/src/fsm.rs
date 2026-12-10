@@ -3,7 +3,7 @@
 use std::f64::consts::TAU;
 use std::time::Duration;
 
-use thingdroid_ipc::{CmdVel, FallStatus, GaitMode, ModeCommand, NUM_JOINTS, StateName};
+use thingdroid_ipc::{CmdVel, FallStatus, LocomotionMode, ModeCommand, NUM_JOINTS, StateName};
 
 use crate::hal::{ActuatorCmd, SensorFrame};
 use crate::policy::PolicyEvaluator;
@@ -48,43 +48,43 @@ impl std::fmt::Display for FaultReason {
 #[derive(Debug, Clone)]
 pub enum RobotState {
     IdleLimp {
-        gait: GaitMode,
+        mode: LocomotionMode,
     },
     StandingUp {
-        gait: GaitMode,
+        mode: LocomotionMode,
         start_q: [f64; NUM_JOINTS],
         elapsed_s: f64,
     },
     Walking {
-        gait: GaitMode,
+        mode: LocomotionMode,
         phase_rad: f64,
     },
     Transitioning {
-        to: GaitMode,
+        to: LocomotionMode,
         start_q: [f64; NUM_JOINTS],
         elapsed_s: f64,
         via_spider: bool,
     },
     FallenLimp {
-        gait: GaitMode,
+        mode: LocomotionMode,
         attempts: u8,
         dwell_s: f64,
     },
     Recovering {
-        gait: GaitMode,
+        mode: LocomotionMode,
         elapsed_s: f64,
         hold_s: f64,
         attempts: u8,
     },
     Fault {
-        gait: GaitMode,
+        mode: LocomotionMode,
         reason: FaultReason,
     },
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct FsmConfig {
-    pub default_gait: GaitMode,
+    pub default_locomotion_mode: LocomotionMode,
     pub auto_recover: bool,
     pub kp: u16,
     pub max_current_a: f64,
@@ -93,7 +93,7 @@ pub struct FsmConfig {
 impl Default for FsmConfig {
     fn default() -> Self {
         Self {
-            default_gait: GaitMode::Thing,
+            default_locomotion_mode: LocomotionMode::Thing,
             auto_recover: true,
             kp: 600,
             max_current_a: 0.80,
@@ -122,7 +122,7 @@ impl StateMachine {
     pub fn new(cfg: FsmConfig) -> Self {
         Self {
             state: RobotState::IdleLimp {
-                gait: cfg.default_gait,
+                mode: cfg.default_locomotion_mode,
             },
             cfg,
             last_action: [0.0; NUM_JOINTS],
@@ -148,14 +148,14 @@ impl StateMachine {
         }
     }
 
-    pub fn gait(&self) -> GaitMode {
+    pub fn locomotion_mode(&self) -> LocomotionMode {
         match &self.state {
-            RobotState::IdleLimp { gait }
-            | RobotState::StandingUp { gait, .. }
-            | RobotState::Walking { gait, .. }
-            | RobotState::FallenLimp { gait, .. }
-            | RobotState::Recovering { gait, .. }
-            | RobotState::Fault { gait, .. } => *gait,
+            RobotState::IdleLimp { mode }
+            | RobotState::StandingUp { mode, .. }
+            | RobotState::Walking { mode, .. }
+            | RobotState::FallenLimp { mode, .. }
+            | RobotState::Recovering { mode, .. }
+            | RobotState::Fault { mode, .. } => *mode,
             RobotState::Transitioning { to, .. } => *to,
         }
     }
@@ -172,15 +172,15 @@ impl StateMachine {
     }
 
     pub fn enter_fault(&mut self, reason: FaultReason) {
-        let gait = self.gait();
+        let mode = self.locomotion_mode();
         self.last_action = [0.0; NUM_JOINTS];
-        self.state = RobotState::Fault { gait, reason };
+        self.state = RobotState::Fault { mode, reason };
     }
 
     pub fn clear_fault_to_idle(&mut self) {
-        if let RobotState::Fault { gait, .. } = self.state {
+        if let RobotState::Fault { mode, .. } = self.state {
             self.last_action = [0.0; NUM_JOINTS];
-            self.state = RobotState::IdleLimp { gait };
+            self.state = RobotState::IdleLimp { mode };
         }
     }
 
@@ -199,7 +199,7 @@ impl StateMachine {
 
     fn tick_ramp(
         &mut self,
-        gait: GaitMode,
+        mode: LocomotionMode,
         start_q: [f64; NUM_JOINTS],
         elapsed_s: f64,
         dt_s: f64,
@@ -213,27 +213,27 @@ impl StateMachine {
             if alpha < 0.5 {
                 lerp_joints(&start_q, &SPIDER_Q, alpha * 2.0)
             } else {
-                lerp_joints(&SPIDER_Q, default_joint_pos(gait), (alpha - 0.5) * 2.0)
+                lerp_joints(&SPIDER_Q, default_joint_pos(mode), (alpha - 0.5) * 2.0)
             }
         } else {
-            lerp_joints(&start_q, default_joint_pos(gait), alpha)
+            lerp_joints(&start_q, default_joint_pos(mode), alpha)
         };
         if alpha >= 1.0 {
             self.last_action = [0.0; NUM_JOINTS];
             self.state = RobotState::Walking {
-                gait,
+                mode,
                 phase_rad: 0.0,
             };
         } else if is_transition {
             self.state = RobotState::Transitioning {
-                to: gait,
+                to: mode,
                 start_q,
                 elapsed_s: next_t,
                 via_spider,
             };
         } else {
             self.state = RobotState::StandingUp {
-                gait,
+                mode,
                 start_q,
                 elapsed_s: next_t,
             };
@@ -243,31 +243,31 @@ impl StateMachine {
 
     fn tick_idle_limp(
         &mut self,
-        mut gait: GaitMode,
+        mut mode: LocomotionMode,
         sensors: &SensorFrame,
         mode_cmd: Option<ModeCommand>,
     ) -> ActuatorCmd {
-        if let Some(ModeCommand::SetGait { gait: next }) = mode_cmd {
-            gait = next;
-            self.state = RobotState::IdleLimp { gait };
+        if let Some(ModeCommand::SetLocomotionMode { mode: next }) = mode_cmd {
+            mode = next;
+            self.state = RobotState::IdleLimp { mode };
         }
         if matches!(mode_cmd, Some(ModeCommand::Stand | ModeCommand::Recover)) {
             self.last_action = [0.0; NUM_JOINTS];
-            let cos_g = gravity_cos_sim(sensors.projected_gravity_body, gait);
-            let q_rms = joint_rms(&sensors.joint_positions_rad, default_joint_pos(gait));
+            let cos_g = gravity_cos_sim(sensors.projected_gravity_body, mode);
+            let q_rms = joint_rms(&sensors.joint_positions_rad, default_joint_pos(mode));
             if matches!(mode_cmd, Some(ModeCommand::Stand))
                 && cos_g >= UPRIGHT_STAND_COS_MIN
                 && q_rms <= UPRIGHT_STAND_QRMS_MAX
             {
                 self.state = RobotState::StandingUp {
-                    gait,
+                    mode,
                     start_q: sensors.joint_positions_rad,
                     elapsed_s: 0.0,
                 };
             } else {
                 // Flat palm-down boot pose (q=0) or collapsed pose -> stand via recovery ONNX.
                 self.state = RobotState::Recovering {
-                    gait,
+                    mode,
                     elapsed_s: 0.0,
                     hold_s: 0.0,
                     attempts: 0,
@@ -279,27 +279,27 @@ impl StateMachine {
 
     fn tick_walking(
         &mut self,
-        gait: GaitMode,
+        mode: LocomotionMode,
         phase_rad: f64,
         ctx: &TickCtx<'_>,
         policies: &mut dyn PolicyEvaluator,
     ) -> ActuatorCmd {
-        if let Some(ModeCommand::SetGait { gait: next }) = ctx.mode_cmd
-            && next != gait
+        if let Some(ModeCommand::SetLocomotionMode { mode: next }) = ctx.mode_cmd
+            && next != mode
         {
             self.last_action = [0.0; NUM_JOINTS];
             self.state = RobotState::Transitioning {
                 to: next,
                 start_q: ctx.sensors.joint_positions_rad,
                 elapsed_s: 0.0,
-                via_spider: gait != GaitMode::Spider && next != GaitMode::Spider,
+                via_spider: mode != LocomotionMode::Spider && next != LocomotionMode::Spider,
             };
             return self.active_cmd(ctx.sensors.joint_positions_rad);
         }
         if matches!(ctx.mode_cmd, Some(ModeCommand::Recover)) {
             self.last_action = [0.0; NUM_JOINTS];
             self.state = RobotState::Recovering {
-                gait,
+                mode,
                 elapsed_s: 0.0,
                 hold_s: 0.0,
                 attempts: 0,
@@ -307,9 +307,9 @@ impl StateMachine {
             return self.limp_cmd(ctx.sensors.joint_positions_rad);
         }
 
-        let next_phase = (phase_rad + TAU * gait_freq_hz(gait) * ctx.dt_s) % TAU;
+        let next_phase = (phase_rad + TAU * gait_freq_hz(mode) * ctx.dt_s) % TAU;
         match policies.infer_locomotion(
-            gait,
+            mode,
             ctx.sensors,
             &self.last_action,
             ctx.cmd_vel,
@@ -318,7 +318,7 @@ impl StateMachine {
             Ok((action, targets)) => {
                 self.last_action = action;
                 self.state = RobotState::Walking {
-                    gait,
+                    mode,
                     phase_rad: next_phase,
                 };
                 self.active_cmd(targets)
@@ -332,14 +332,14 @@ impl StateMachine {
 
     fn tick_fallen_limp(
         &mut self,
-        mut gait: GaitMode,
+        mut mode: LocomotionMode,
         attempts: u8,
         dwell_s: f64,
         ctx: &TickCtx<'_>,
     ) -> ActuatorCmd {
         let next_dwell = dwell_s + ctx.dt_s;
-        if let Some(ModeCommand::SetGait { gait: next }) = ctx.mode_cmd {
-            gait = next;
+        if let Some(ModeCommand::SetLocomotionMode { mode: next }) = ctx.mode_cmd {
+            mode = next;
         }
         let manual_trigger = matches!(
             ctx.mode_cmd,
@@ -349,14 +349,14 @@ impl StateMachine {
         if ctx.fall.landed && (manual_trigger || auto_trigger) {
             self.last_action = [0.0; NUM_JOINTS];
             self.state = RobotState::Recovering {
-                gait,
+                mode,
                 elapsed_s: 0.0,
                 hold_s: 0.0,
                 attempts,
             };
         } else {
             self.state = RobotState::FallenLimp {
-                gait,
+                mode,
                 attempts,
                 dwell_s: next_dwell,
             };
@@ -366,7 +366,7 @@ impl StateMachine {
 
     fn tick_recovering(
         &mut self,
-        gait: GaitMode,
+        mode: LocomotionMode,
         elapsed_s: f64,
         hold_s: f64,
         attempts: u8,
@@ -374,8 +374,8 @@ impl StateMachine {
         policies: &mut dyn PolicyEvaluator,
     ) -> ActuatorCmd {
         let next_t = elapsed_s + ctx.dt_s;
-        let cos_g = gravity_cos_sim(ctx.sensors.projected_gravity_body, gait);
-        let q_rms = joint_rms(&ctx.sensors.joint_positions_rad, default_joint_pos(gait));
+        let cos_g = gravity_cos_sim(ctx.sensors.projected_gravity_body, mode);
+        let q_rms = joint_rms(&ctx.sensors.joint_positions_rad, default_joint_pos(mode));
         let gyro_norm = vec3_norm(ctx.sensors.imu_ang_vel_rad_s);
         let dq_rms = joint_vel_rms(&ctx.sensors.joint_velocities_rad_s);
         let settled = !ctx.fall.fallen
@@ -388,7 +388,7 @@ impl StateMachine {
         if next_hold >= RECOVERY_SETTLE_HOLD_S {
             self.last_action = [0.0; NUM_JOINTS];
             self.state = RobotState::Walking {
-                gait,
+                mode,
                 phase_rad: 0.0,
             };
             // Hold current joint positions on the single handoff tick so there is no step jump.
@@ -402,7 +402,7 @@ impl StateMachine {
             } else {
                 self.last_action = [0.0; NUM_JOINTS];
                 self.state = RobotState::FallenLimp {
-                    gait,
+                    mode,
                     attempts: next_attempts,
                     dwell_s: 0.0,
                 };
@@ -410,11 +410,11 @@ impl StateMachine {
             return self.limp_cmd(ctx.sensors.joint_positions_rad);
         }
 
-        match policies.infer_recovery(gait, ctx.sensors, &self.last_action) {
+        match policies.infer_recovery(mode, ctx.sensors, &self.last_action) {
             Ok((action, targets)) => {
                 self.last_action = action;
                 self.state = RobotState::Recovering {
-                    gait,
+                    mode,
                     elapsed_s: next_t,
                     hold_s: next_hold,
                     attempts,
@@ -466,11 +466,11 @@ impl StateMachine {
         }
 
         // 2. Fault state is strictly latched until explicit ResetFault.
-        if let RobotState::Fault { gait, .. } = &self.state {
+        if let RobotState::Fault { mode, .. } = &self.state {
             if matches!(mode_cmd, Some(ModeCommand::ResetFault)) {
-                let g = *gait;
+                let m = *mode;
                 self.last_action = [0.0; NUM_JOINTS];
-                self.state = RobotState::IdleLimp { gait: g };
+                self.state = RobotState::IdleLimp { mode: m };
             }
             return self.limp_cmd(sensors.joint_positions_rad);
         }
@@ -483,8 +483,8 @@ impl StateMachine {
                 && self.boot_elapsed_s <= FALLD_BOOT_GRACE_S
                 && !matches!(mode_cmd, Some(ModeCommand::Stand | ModeCommand::Recover));
             if in_boot_grace {
-                if let Some(ModeCommand::SetGait { gait: next }) = mode_cmd {
-                    self.state = RobotState::IdleLimp { gait: next };
+                if let Some(ModeCommand::SetLocomotionMode { mode: next }) = mode_cmd {
+                    self.state = RobotState::IdleLimp { mode: next };
                 }
                 return self.limp_cmd(sensors.joint_positions_rad);
             }
@@ -495,9 +495,9 @@ impl StateMachine {
 
         // 4. Global Limp command from any non-Fault state.
         if matches!(mode_cmd, Some(ModeCommand::Limp)) {
-            let gait = self.gait();
+            let mode = self.locomotion_mode();
             self.last_action = [0.0; NUM_JOINTS];
-            self.state = RobotState::IdleLimp { gait };
+            self.state = RobotState::IdleLimp { mode };
             return self.limp_cmd(sensors.joint_positions_rad);
         }
 
@@ -510,10 +510,10 @@ impl StateMachine {
                     | RobotState::Transitioning { .. }
             )
         {
-            let gait = self.gait();
+            let mode = self.locomotion_mode();
             self.last_action = [0.0; NUM_JOINTS];
             self.state = RobotState::FallenLimp {
-                gait,
+                mode,
                 attempts: 0,
                 dwell_s: 0.0,
             };
@@ -529,14 +529,14 @@ impl StateMachine {
             fall,
         };
         match self.state.clone() {
-            RobotState::IdleLimp { gait } => self.tick_idle_limp(gait, sensors, mode_cmd),
+            RobotState::IdleLimp { mode } => self.tick_idle_limp(mode, sensors, mode_cmd),
             RobotState::StandingUp {
-                gait,
+                mode,
                 start_q,
                 elapsed_s,
-            } => self.tick_ramp(gait, start_q, elapsed_s, dt_s, false, false),
-            RobotState::Walking { gait, phase_rad } => {
-                self.tick_walking(gait, phase_rad, &ctx, policies)
+            } => self.tick_ramp(mode, start_q, elapsed_s, dt_s, false, false),
+            RobotState::Walking { mode, phase_rad } => {
+                self.tick_walking(mode, phase_rad, &ctx, policies)
             }
             RobotState::Transitioning {
                 to,
@@ -545,16 +545,16 @@ impl StateMachine {
                 via_spider,
             } => self.tick_ramp(to, start_q, elapsed_s, dt_s, true, via_spider),
             RobotState::FallenLimp {
-                gait,
+                mode,
                 attempts,
                 dwell_s,
-            } => self.tick_fallen_limp(gait, attempts, dwell_s, &ctx),
+            } => self.tick_fallen_limp(mode, attempts, dwell_s, &ctx),
             RobotState::Recovering {
-                gait,
+                mode,
                 elapsed_s,
                 hold_s,
                 attempts,
-            } => self.tick_recovering(gait, elapsed_s, hold_s, attempts, &ctx, policies),
+            } => self.tick_recovering(mode, elapsed_s, hold_s, attempts, &ctx, policies),
             RobotState::Fault { .. } => unreachable!("Fault state handled before dispatch"),
         }
     }
@@ -627,10 +627,10 @@ mod tests {
     }
 
     #[test]
-    fn default_gait_is_thing_and_flat_palm_stand_uses_recovery() {
+    fn default_locomotion_mode_is_thing_and_flat_palm_stand_uses_recovery() {
         let mut fsm = StateMachine::new(FsmConfig::default());
         assert_eq!(fsm.state_name(), StateName::IdleLimp);
-        assert_eq!(fsm.gait(), GaitMode::Thing);
+        assert_eq!(fsm.locomotion_mode(), LocomotionMode::Thing);
 
         let mut hal = FakeHal::flat_palm();
         let mut pol = ZeroPolicyEvaluator;
@@ -648,7 +648,7 @@ mod tests {
             &mut pol,
         );
         assert_eq!(fsm.state_name(), StateName::Recovering);
-        assert_eq!(fsm.gait(), GaitMode::Thing);
+        assert_eq!(fsm.locomotion_mode(), LocomotionMode::Thing);
 
         let upright_sensors = upright_thing();
         for _ in 0..30 {
@@ -662,11 +662,11 @@ mod tests {
             );
         }
         assert_eq!(fsm.state_name(), StateName::Walking);
-        assert_eq!(fsm.gait(), GaitMode::Thing);
+        assert_eq!(fsm.locomotion_mode(), LocomotionMode::Thing);
     }
 
     #[test]
-    fn gait_switch_transitions_cleanly_to_crab_and_limp_drops_to_idle() {
+    fn locomotion_mode_switch_transitions_cleanly_to_crab_and_limp_drops_to_idle() {
         let mut fsm = StateMachine::new(FsmConfig::default());
         let mut pol = ZeroPolicyEvaluator;
         let dt = Duration::from_millis(20);
@@ -691,8 +691,8 @@ mod tests {
             dt,
             &upright,
             CmdVel::default(),
-            Some(ModeCommand::SetGait {
-                gait: GaitMode::Crab,
+            Some(ModeCommand::SetLocomotionMode {
+                mode: LocomotionMode::Crab,
             }),
             ok_fall(),
             &mut pol,
@@ -701,17 +701,17 @@ mod tests {
         assert!(matches!(
             fsm.state(),
             RobotState::Transitioning {
-                to: GaitMode::Crab,
+                to: LocomotionMode::Crab,
                 via_spider: true,
                 ..
             }
         ));
-        assert_eq!(fsm.gait(), GaitMode::Crab);
+        assert_eq!(fsm.locomotion_mode(), LocomotionMode::Crab);
         for _ in 0..105 {
             let _ = fsm.tick(dt, &upright, CmdVel::default(), None, ok_fall(), &mut pol);
         }
         assert_eq!(fsm.state_name(), StateName::Walking);
-        assert_eq!(fsm.gait(), GaitMode::Crab);
+        assert_eq!(fsm.locomotion_mode(), LocomotionMode::Crab);
 
         let cmd = fsm.tick(
             dt,
@@ -746,7 +746,7 @@ mod tests {
         assert!(matches!(
             fsm.state(),
             RobotState::Walking {
-                gait: GaitMode::Thing,
+                mode: LocomotionMode::Thing,
                 ..
             }
         ));
@@ -768,8 +768,8 @@ mod tests {
             dt,
             &upright,
             CmdVel::default(),
-            Some(ModeCommand::SetGait {
-                gait: GaitMode::Spider,
+            Some(ModeCommand::SetLocomotionMode {
+                mode: LocomotionMode::Spider,
             }),
             ok_fall(),
             &mut pol,
@@ -777,7 +777,7 @@ mod tests {
         assert!(matches!(
             fsm.state(),
             RobotState::Transitioning {
-                to: GaitMode::Spider,
+                to: LocomotionMode::Spider,
                 via_spider: false,
                 ..
             }
@@ -788,7 +788,7 @@ mod tests {
         }
         let sp_before = match fsm.state() {
             RobotState::Walking {
-                gait: GaitMode::Spider,
+                mode: LocomotionMode::Spider,
                 phase_rad,
             } => *phase_rad,
             other => panic!("expected Walking(Spider), got {other:?}"),

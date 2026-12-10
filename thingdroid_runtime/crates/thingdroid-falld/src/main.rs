@@ -1,6 +1,6 @@
 //! `thingdroid-falld`: Independent fall and landing detection node.
 //!
-//! Subscribes to `td/sensors` (50 Hz, carrying active `GaitMode`),
+//! Subscribes to `td/sensors` (50 Hz, carrying active `LocomotionMode`),
 //! computes stance-relative tilt and landing debounce, and publishes `td/safety/fall` (50 Hz).
 
 use std::time::{Duration, Instant};
@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use thingdroid_core::stance::gravity_cos_sim;
 use thingdroid_ipc::{
-    DEFAULT_ZENOH_ENDPOINT, FallStatus, GaitMode, KEY_SAFETY_FALL, KEY_SENSORS, SensorTelemetry,
-    open_client_session_with_retry,
+    DEFAULT_ZENOH_ENDPOINT, FallStatus, KEY_SAFETY_FALL, KEY_SENSORS, LocomotionMode,
+    SensorTelemetry, open_client_session_with_retry,
 };
 use tracing::{info, warn};
 
@@ -62,7 +62,7 @@ impl FallDetector {
     pub fn update(
         &mut self,
         dt_s: f64,
-        gait: GaitMode,
+        mode: LocomotionMode,
         projected_gravity: [f64; 3],
         gyro: [f64; 3],
         seq: u64,
@@ -72,7 +72,7 @@ impl FallDetector {
         } else {
             NOMINAL_DT_S
         };
-        let cos_g = gravity_cos_sim(projected_gravity, gait);
+        let cos_g = gravity_cos_sim(projected_gravity, mode);
         let gyro_norm = (gyro[0] * gyro[0] + gyro[1] * gyro[1] + gyro[2] * gyro[2]).sqrt();
 
         if !cos_g.is_finite() || cos_g < self.cfg.tilt_cos_threshold {
@@ -149,7 +149,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
                 let status = detector.update(
                     dt_s,
-                    sensors.gait,
+                    sensors.locomotion_mode,
                     sensors.projected_gravity_body,
                     sensors.imu_ang_vel_rad_s,
                     sensors.seq,
@@ -159,7 +159,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         fallen = status.fallen,
                         landed = status.landed,
                         cos_g = status.cos_g,
-                        gait = %sensors.gait.as_str(),
+                        locomotion_mode = %sensors.locomotion_mode.as_str(),
                         "fall status changed"
                     );
                     last_fallen = status.fallen;
@@ -197,9 +197,9 @@ mod tests {
         let mut det = FallDetector::new(default_cfg());
 
         // Upright & still -> not fallen, becomes landed after 0.40s (20 ticks)
-        let mut st = det.update(0.02, GaitMode::Spider, SPIDER_GRAV, [0.0; 3], 0);
+        let mut st = det.update(0.02, LocomotionMode::Spider, SPIDER_GRAV, [0.0; 3], 0);
         for seq in 1..=25 {
-            st = det.update(0.02, GaitMode::Spider, SPIDER_GRAV, [0.0; 3], seq);
+            st = det.update(0.02, LocomotionMode::Spider, SPIDER_GRAV, [0.0; 3], seq);
         }
         assert!(!st.fallen);
         assert!(st.landed);
@@ -208,7 +208,7 @@ mod tests {
         for seq in 26..=35 {
             st = det.update(
                 0.02,
-                GaitMode::Spider,
+                LocomotionMode::Spider,
                 [1.0, 0.0, 0.0],
                 [2.0, 0.0, 0.0],
                 seq,
@@ -221,7 +221,7 @@ mod tests {
         for seq in 36..=60 {
             st = det.update(
                 0.02,
-                GaitMode::Spider,
+                LocomotionMode::Spider,
                 [1.0, 0.0, 0.0],
                 [0.05, 0.0, 0.0],
                 seq,
@@ -237,10 +237,10 @@ mod tests {
 
         // 4 ticks tilted (0.08s < 0.15s) then upright -> must reset and never trigger fallen
         for seq in 0..4 {
-            let st = det.update(0.02, GaitMode::Spider, [1.0, 0.0, 0.0], [0.0; 3], seq);
+            let st = det.update(0.02, LocomotionMode::Spider, [1.0, 0.0, 0.0], [0.0; 3], seq);
             assert!(!st.fallen);
         }
-        let st = det.update(0.02, GaitMode::Spider, SPIDER_GRAV, [0.0; 3], 4);
+        let st = det.update(0.02, LocomotionMode::Spider, SPIDER_GRAV, [0.0; 3], 4);
         assert!(!st.fallen);
 
         // NaN gyro/gravity must never claim landed and must accumulate tilt fail-safely
@@ -248,7 +248,7 @@ mod tests {
         for seq in 5..=15 {
             st_nan = det.update(
                 0.02,
-                GaitMode::Spider,
+                LocomotionMode::Spider,
                 [f64::NAN, 0.0, 0.0],
                 [f64::NAN, 0.0, 0.0],
                 seq,
@@ -262,9 +262,21 @@ mod tests {
     fn variable_dt_accumulates_real_elapsed_time() {
         let mut det = FallDetector::new(default_cfg());
         // Two 0.08s ticks = 0.16s >= 0.15s -> fallen
-        let st1 = det.update(0.08, GaitMode::Spider, [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], 1);
+        let st1 = det.update(
+            0.08,
+            LocomotionMode::Spider,
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            1,
+        );
         assert!(!st1.fallen);
-        let st2 = det.update(0.08, GaitMode::Spider, [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], 2);
+        let st2 = det.update(
+            0.08,
+            LocomotionMode::Spider,
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            2,
+        );
         assert!(st2.fallen);
     }
 
@@ -273,13 +285,25 @@ mod tests {
         use thingdroid_core::stance::THING_GRAV;
         let mut det = FallDetector::new(default_cfg());
         for seq in 0..25 {
-            let st = det.update(0.02, GaitMode::Thing, THING_GRAV, [0.0; 3], seq);
+            let st = det.update(0.02, LocomotionMode::Thing, THING_GRAV, [0.0; 3], seq);
             assert!(!st.fallen);
             assert!((st.cos_g - 1.0).abs() < 1e-5);
         }
-        let mut st = det.update(0.02, GaitMode::Thing, [1.0, 0.0, 0.0], [1.5, 0.0, 0.0], 25);
+        let mut st = det.update(
+            0.02,
+            LocomotionMode::Thing,
+            [1.0, 0.0, 0.0],
+            [1.5, 0.0, 0.0],
+            25,
+        );
         for seq in 26..=35 {
-            st = det.update(0.02, GaitMode::Thing, [1.0, 0.0, 0.0], [1.5, 0.0, 0.0], seq);
+            st = det.update(
+                0.02,
+                LocomotionMode::Thing,
+                [1.0, 0.0, 0.0],
+                [1.5, 0.0, 0.0],
+                seq,
+            );
         }
         assert!(st.fallen);
     }

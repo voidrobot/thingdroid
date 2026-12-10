@@ -221,7 +221,7 @@ fn publish_telemetry(
 ) {
     let tel = RobotTelemetry {
         state: fsm.state_name(),
-        gait: fsm.gait(),
+        locomotion_mode: fsm.locomotion_mode(),
         fault: fsm.fault_reason().map(ToString::to_string),
         cmd_vel: cmd_vel.as_array(),
         loop_dt_ms,
@@ -285,13 +285,13 @@ fn run_control_loop(mut ctx: ControlLoopContext) {
             }
         };
 
-        // 2. Publish 50 Hz sensors (with active gait) so `thingdroid-falld` stays synchronized.
+        // 2. Publish 50 Hz sensors (with active locomotion mode) so `thingdroid-falld` stays synchronized.
         let s_msg = SensorTelemetry {
             joint_positions_rad: sensors.joint_positions_rad,
             joint_velocities_rad_s: sensors.joint_velocities_rad_s,
             imu_ang_vel_rad_s: sensors.imu_ang_vel_rad_s,
             projected_gravity_body: sensors.projected_gravity_body,
-            gait: fsm.gait(),
+            locomotion_mode: fsm.locomotion_mode(),
             seq,
         };
         match serde_json::to_vec(&s_msg) {
@@ -337,7 +337,7 @@ fn run_control_loop(mut ctx: ControlLoopContext) {
             info!(
                 from = ?last_state_name,
                 to = ?fsm.state_name(),
-                gait = %fsm.gait().as_str(),
+                locomotion_mode = %fsm.locomotion_mode().as_str(),
                 fault = ?fsm.fault_reason(),
                 "FSM transition"
             );
@@ -383,7 +383,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     info!(
         backend = ?args.backend,
         endpoint = %endpoint,
-        default_gait = %cfg.default_gait.as_str(),
+        default_locomotion_mode = %cfg.default_locomotion_mode.as_str(),
         "starting thingdroid-robotd"
     );
 
@@ -448,7 +448,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         hal,
         policies,
         fsm_cfg: FsmConfig {
-            default_gait: cfg.default_gait,
+            default_locomotion_mode: cfg.default_locomotion_mode,
             auto_recover: cfg.auto_recover && !args.no_auto_recover,
             kp: cfg.kp,
             max_current_a: cfg.max_current_a,

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use thingdroid_ipc::GaitMode;
+use thingdroid_ipc::LocomotionMode;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -35,7 +35,7 @@ pub struct PolicyPaths {
 #[derive(Debug, Clone, Deserialize)]
 pub struct RuntimeConfig {
     pub zenoh_endpoint: String,
-    pub default_gait: GaitMode,
+    pub default_locomotion_mode: LocomotionMode,
     pub auto_recover: bool,
     pub control_hz: u32,
     pub kp: u16,
@@ -69,22 +69,22 @@ impl RuntimeConfig {
         Ok(cfg)
     }
 
-    pub fn locomotion_onnx(&self, gait: GaitMode) -> PathBuf {
-        let rel = match gait {
-            GaitMode::HermitCrab => &self.policies.locomotion_hermit_crab,
-            GaitMode::Spider => &self.policies.locomotion_spider,
-            GaitMode::Crab => &self.policies.locomotion_crab,
-            GaitMode::Thing => &self.policies.locomotion_thing,
+    pub fn locomotion_onnx(&self, mode: LocomotionMode) -> PathBuf {
+        let rel = match mode {
+            LocomotionMode::HermitCrab => &self.policies.locomotion_hermit_crab,
+            LocomotionMode::Spider => &self.policies.locomotion_spider,
+            LocomotionMode::Crab => &self.policies.locomotion_crab,
+            LocomotionMode::Thing => &self.policies.locomotion_thing,
         };
         self.checkpoints_dir.join(rel)
     }
 
-    pub fn recovery_onnx(&self, gait: GaitMode) -> PathBuf {
-        let rel = match gait {
-            GaitMode::HermitCrab => &self.policies.recovery_hermit_crab,
-            GaitMode::Spider => &self.policies.recovery_spider,
-            GaitMode::Crab => &self.policies.recovery_crab,
-            GaitMode::Thing => &self.policies.recovery_thing,
+    pub fn recovery_onnx(&self, mode: LocomotionMode) -> PathBuf {
+        let rel = match mode {
+            LocomotionMode::HermitCrab => &self.policies.recovery_hermit_crab,
+            LocomotionMode::Spider => &self.policies.recovery_spider,
+            LocomotionMode::Crab => &self.policies.recovery_crab,
+            LocomotionMode::Thing => &self.policies.recovery_thing,
         };
         self.checkpoints_dir.join(rel)
     }

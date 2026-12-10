@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use ort::session::Session;
 use ort::value::TensorRef;
-use thingdroid_ipc::{CmdVel, GaitMode, NUM_JOINTS};
+use thingdroid_ipc::{CmdVel, LocomotionMode, NUM_JOINTS};
 use thiserror::Error;
 
 use crate::config::RuntimeConfig;
@@ -95,7 +95,7 @@ pub fn ensure_ort_initialized(configured: Option<&Path>) -> Result<(), PolicyErr
 pub trait PolicyEvaluator: Send {
     fn infer_locomotion(
         &mut self,
-        gait: GaitMode,
+        mode: LocomotionMode,
         sensors: &SensorFrame,
         last_action: &[f64; NUM_JOINTS],
         cmd_vel: CmdVel,
@@ -104,7 +104,7 @@ pub trait PolicyEvaluator: Send {
 
     fn infer_recovery(
         &mut self,
-        gait: GaitMode,
+        mode: LocomotionMode,
         sensors: &SensorFrame,
         last_action: &[f64; NUM_JOINTS],
     ) -> Result<([f64; NUM_JOINTS], [f64; NUM_JOINTS]), PolicyError>;
@@ -123,11 +123,11 @@ pub fn gait_phase_obs(cmd_vel: CmdVel, phase_rad: f64) -> (f64, f64) {
 
 fn fill_proprio_prefix(
     buf: &mut [f32],
-    gait: GaitMode,
+    mode: LocomotionMode,
     sensors: &SensorFrame,
     last_action: &[f64; NUM_JOINTS],
 ) {
-    let default_q = default_joint_pos(gait);
+    let default_q = default_joint_pos(mode);
     // [0..3] base_ang_vel
     buf[0] = sensors.imu_ang_vel_rad_s[0] as f32;
     buf[1] = sensors.imu_ang_vel_rad_s[1] as f32;
@@ -152,13 +152,13 @@ fn fill_proprio_prefix(
 
 pub fn build_locomotion_obs(
     buf: &mut [f32; LOCOMOTION_OBS_DIM],
-    gait: GaitMode,
+    mode: LocomotionMode,
     sensors: &SensorFrame,
     last_action: &[f64; NUM_JOINTS],
     cmd_vel: CmdVel,
     phase_rad: f64,
 ) {
-    fill_proprio_prefix(buf, gait, sensors, last_action);
+    fill_proprio_prefix(buf, mode, sensors, last_action);
     // [66..69] command (vx, vy, wz)
     buf[66] = cmd_vel.vx as f32;
     buf[67] = cmd_vel.vy as f32;
@@ -171,11 +171,11 @@ pub fn build_locomotion_obs(
 
 pub fn build_recovery_obs(
     buf: &mut [f32; RECOVERY_OBS_DIM],
-    gait: GaitMode,
+    mode: LocomotionMode,
     sensors: &SensorFrame,
     last_action: &[f64; NUM_JOINTS],
 ) {
-    fill_proprio_prefix(buf, gait, sensors, last_action);
+    fill_proprio_prefix(buf, mode, sensors, last_action);
 }
 
 pub fn scale_and_clamp_targets(
@@ -193,8 +193,8 @@ pub fn scale_and_clamp_targets(
 
 /// Preloaded ONNX sessions for all 4 locomotion and 4 recovery policies.
 pub struct OnnxPolicyBank {
-    locomotion: HashMap<GaitMode, Session>,
-    recovery: HashMap<GaitMode, Session>,
+    locomotion: HashMap<LocomotionMode, Session>,
+    recovery: HashMap<LocomotionMode, Session>,
     loco_buf: [f32; LOCOMOTION_OBS_DIM],
     rec_buf: [f32; RECOVERY_OBS_DIM],
 }
@@ -204,9 +204,9 @@ impl OnnxPolicyBank {
         ensure_ort_initialized(cfg.ort_dylib_path.as_deref())?;
         let mut locomotion = HashMap::new();
         let mut recovery = HashMap::new();
-        for gait in GaitMode::ALL {
-            locomotion.insert(gait, load_session(&cfg.locomotion_onnx(gait))?);
-            recovery.insert(gait, load_session(&cfg.recovery_onnx(gait))?);
+        for mode in LocomotionMode::ALL {
+            locomotion.insert(mode, load_session(&cfg.locomotion_onnx(mode))?);
+            recovery.insert(mode, load_session(&cfg.recovery_onnx(mode))?);
         }
         Ok(Self {
             locomotion,
@@ -256,7 +256,7 @@ fn load_session(path: &Path) -> Result<Session, PolicyError> {
 impl PolicyEvaluator for OnnxPolicyBank {
     fn infer_locomotion(
         &mut self,
-        gait: GaitMode,
+        mode: LocomotionMode,
         sensors: &SensorFrame,
         last_action: &[f64; NUM_JOINTS],
         cmd_vel: CmdVel,
@@ -264,35 +264,35 @@ impl PolicyEvaluator for OnnxPolicyBank {
     ) -> Result<([f64; NUM_JOINTS], [f64; NUM_JOINTS]), PolicyError> {
         build_locomotion_obs(
             &mut self.loco_buf,
-            gait,
+            mode,
             sensors,
             last_action,
             cmd_vel,
             phase_rad,
         );
-        let session = self.locomotion.get_mut(&gait).ok_or_else(|| {
-            PolicyError::Infer(format!("missing locomotion session for {gait:?}"))
+        let session = self.locomotion.get_mut(&mode).ok_or_else(|| {
+            PolicyError::Infer(format!("missing locomotion session for {mode:?}"))
         })?;
         let action = Self::run_session(session, &self.loco_buf)?;
         let targets =
-            scale_and_clamp_targets(default_joint_pos(gait), &action, LOCOMOTION_ACTION_SCALE);
+            scale_and_clamp_targets(default_joint_pos(mode), &action, LOCOMOTION_ACTION_SCALE);
         Ok((action, targets))
     }
 
     fn infer_recovery(
         &mut self,
-        gait: GaitMode,
+        mode: LocomotionMode,
         sensors: &SensorFrame,
         last_action: &[f64; NUM_JOINTS],
     ) -> Result<([f64; NUM_JOINTS], [f64; NUM_JOINTS]), PolicyError> {
-        build_recovery_obs(&mut self.rec_buf, gait, sensors, last_action);
+        build_recovery_obs(&mut self.rec_buf, mode, sensors, last_action);
         let session = self
             .recovery
-            .get_mut(&gait)
-            .ok_or_else(|| PolicyError::Infer(format!("missing recovery session for {gait:?}")))?;
+            .get_mut(&mode)
+            .ok_or_else(|| PolicyError::Infer(format!("missing recovery session for {mode:?}")))?;
         let action = Self::run_session(session, &self.rec_buf)?;
         let targets =
-            scale_and_clamp_targets(default_joint_pos(gait), &action, RECOVERY_ACTION_SCALE);
+            scale_and_clamp_targets(default_joint_pos(mode), &action, RECOVERY_ACTION_SCALE);
         Ok((action, targets))
     }
 }
@@ -304,22 +304,22 @@ pub struct ZeroPolicyEvaluator;
 impl PolicyEvaluator for ZeroPolicyEvaluator {
     fn infer_locomotion(
         &mut self,
-        gait: GaitMode,
+        mode: LocomotionMode,
         _sensors: &SensorFrame,
         _last_action: &[f64; NUM_JOINTS],
         _cmd_vel: CmdVel,
         _phase_rad: f64,
     ) -> Result<([f64; NUM_JOINTS], [f64; NUM_JOINTS]), PolicyError> {
-        Ok(([0.0; NUM_JOINTS], *default_joint_pos(gait)))
+        Ok(([0.0; NUM_JOINTS], *default_joint_pos(mode)))
     }
 
     fn infer_recovery(
         &mut self,
-        gait: GaitMode,
+        mode: LocomotionMode,
         _sensors: &SensorFrame,
         _last_action: &[f64; NUM_JOINTS],
     ) -> Result<([f64; NUM_JOINTS], [f64; NUM_JOINTS]), PolicyError> {
-        Ok(([0.0; NUM_JOINTS], *default_joint_pos(gait)))
+        Ok(([0.0; NUM_JOINTS], *default_joint_pos(mode)))
     }
 }
 
@@ -334,7 +334,7 @@ mod tests {
             joint_positions_rad: FLAT_PALM_Q,
             joint_velocities_rad_s: [0.25; NUM_JOINTS],
             imu_ang_vel_rad_s: [0.1, -0.2, 0.3],
-            projected_gravity_body: target_projected_gravity(GaitMode::Spider),
+            projected_gravity_body: target_projected_gravity(LocomotionMode::Spider),
             fault_flags: 0,
         };
         let last_act = [0.5; NUM_JOINTS];
@@ -343,7 +343,7 @@ mod tests {
         // Standing command -> gait phase must be fixed at [0.0, 1.0].
         build_locomotion_obs(
             &mut loco,
-            GaitMode::Spider,
+            LocomotionMode::Spider,
             &sensors,
             &last_act,
             CmdVel::default(),
@@ -364,7 +364,7 @@ mod tests {
         };
         build_locomotion_obs(
             &mut loco,
-            GaitMode::Spider,
+            LocomotionMode::Spider,
             &sensors,
             &last_act,
             moving,
@@ -376,13 +376,13 @@ mod tests {
         // Extreme actions must clamp to canonical [Q_MIN - margin, Q_MAX + margin].
         let extreme_hi = [100.0; NUM_JOINTS];
         let clamped_hi =
-            scale_and_clamp_targets(default_joint_pos(GaitMode::Spider), &extreme_hi, 0.5);
+            scale_and_clamp_targets(default_joint_pos(LocomotionMode::Spider), &extreme_hi, 0.5);
         for i in 0..NUM_JOINTS {
             assert!((clamped_hi[i] - (Q_MAX[i] + Q_TARGET_MARGIN_RAD)).abs() < 1e-9);
         }
         let extreme_lo = [-100.0; NUM_JOINTS];
         let clamped_lo =
-            scale_and_clamp_targets(default_joint_pos(GaitMode::Spider), &extreme_lo, 0.5);
+            scale_and_clamp_targets(default_joint_pos(LocomotionMode::Spider), &extreme_lo, 0.5);
         for i in 0..NUM_JOINTS {
             assert!((clamped_lo[i] - (Q_MIN[i] - Q_TARGET_MARGIN_RAD)).abs() < 1e-9);
         }
@@ -394,12 +394,12 @@ mod tests {
         let cfg = RuntimeConfig::load(&cfg_path).expect("load default.toml");
         let mut bank = OnnxPolicyBank::load(&cfg).expect("load all 8 ONNX models");
 
-        for gait in GaitMode::ALL {
+        for mode in LocomotionMode::ALL {
             let s = SensorFrame {
                 joint_positions_rad: FLAT_PALM_Q,
                 joint_velocities_rad_s: [0.0; NUM_JOINTS],
                 imu_ang_vel_rad_s: [0.0; 3],
-                projected_gravity_body: target_projected_gravity(gait),
+                projected_gravity_body: target_projected_gravity(mode),
                 fault_flags: 0,
             };
             let cmd = CmdVel {
@@ -409,7 +409,7 @@ mod tests {
                 seq: 1,
             };
             let (act_l, tgt_l) = bank
-                .infer_locomotion(gait, &s, &[0.0; NUM_JOINTS], cmd, 0.5)
+                .infer_locomotion(mode, &s, &[0.0; NUM_JOINTS], cmd, 0.5)
                 .expect("locomotion inference");
             assert!(act_l.iter().all(|v| v.is_finite()));
             for i in 0..NUM_JOINTS {
@@ -420,7 +420,7 @@ mod tests {
             }
 
             let (act_r, tgt_r) = bank
-                .infer_recovery(gait, &s, &[0.0; NUM_JOINTS])
+                .infer_recovery(mode, &s, &[0.0; NUM_JOINTS])
                 .expect("recovery inference");
             assert!(act_r.iter().all(|v| v.is_finite()));
             for i in 0..NUM_JOINTS {
