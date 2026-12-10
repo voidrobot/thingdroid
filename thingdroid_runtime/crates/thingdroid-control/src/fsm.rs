@@ -593,6 +593,7 @@ fn vec3_norm(v: [f64; 3]) -> f64 {
 }
 
 #[cfg(test)]
+#[allow(clippy::needless_range_loop)]
 mod tests {
     use thingdroid_core::stance::{SPIDER_GRAV, SPIDER_Q, THING_GRAV, THING_Q};
 
@@ -1065,5 +1066,433 @@ mod tests {
             real.hello(),
             Err(crate::hal::HalError::NotImplemented(_))
         ));
+    }
+
+    #[test]
+    fn test_fault_reason_display() {
+        // Kill line 40 mutant: test all variants have non-empty, distinct display strings
+        let estop = FaultReason::EStop;
+        assert_eq!(estop.to_string(), "e_stop");
+
+        let timeout = FaultReason::FallDetectorTimeout;
+        assert_eq!(timeout.to_string(), "fall_detector_timeout");
+
+        let hal_err = FaultReason::HalError("test_error".to_string());
+        assert_eq!(hal_err.to_string(), "hal_error: test_error");
+
+        let non_finite = FaultReason::NonFiniteData;
+        assert_eq!(non_finite.to_string(), "non_finite_data");
+
+        let policy_err = FaultReason::PolicyError("policy_failed".to_string());
+        assert_eq!(policy_err.to_string(), "policy_error: policy_failed");
+
+        let recovery_failed = FaultReason::RecoveryFailed;
+        assert_eq!(recovery_failed.to_string(), "recovery_failed");
+    }
+
+    #[test]
+    fn test_last_finite_positions_tracks_non_finite_sensor() {
+        // Kill line 174 mutant: verify last_finite_positions returns last finite pose
+        let mut fsm = StateMachine::new(FsmConfig::default());
+
+        // Set a specific finite pose that's distinct from 0, 1, -1
+        let custom_pos = [0.42; NUM_JOINTS];
+
+        // Create a sensor frame with that pose
+        let mut sensor = SensorFrame {
+            joint_positions_rad: custom_pos,
+            joint_velocities_rad_s: [0.0; NUM_JOINTS],
+            imu_ang_vel_rad_s: [0.0; 3],
+            projected_gravity_body: THING_GRAV,
+            fault_flags: 0,
+        };
+
+        // First tick should store the finite position
+        let dt = Duration::from_millis(20);
+        let _ = fsm.tick(
+            dt,
+            &sensor,
+            CmdVel::default(),
+            None,
+            Some(FallStatus {
+                fallen: false,
+                landed: true,
+                cos_g: 1.0,
+                gyro_norm: 0.0,
+                seq: 1,
+            }),
+            &mut ZeroPolicyEvaluator,
+        );
+
+        // Verify last_finite_positions tracks it
+        let tracked = fsm.last_finite_positions();
+        for i in 0..NUM_JOINTS {
+            assert!((tracked[i] - 0.42).abs() < 1e-9);
+        }
+
+        // Now inject non-finite sensor
+        sensor.joint_positions_rad[0] = f64::NAN;
+
+        // Tick again - should fault but keep last finite
+        let _ = fsm.tick(
+            dt,
+            &sensor,
+            CmdVel::default(),
+            None,
+            Some(FallStatus {
+                fallen: false,
+                landed: true,
+                cos_g: 1.0,
+                gyro_norm: 0.0,
+                seq: 2,
+            }),
+            &mut ZeroPolicyEvaluator,
+        );
+
+        // Verify it still has the old finite value
+        let tracked_after = fsm.last_finite_positions();
+        for i in 0..NUM_JOINTS {
+            assert!((tracked_after[i] - 0.42).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn test_clear_fault_to_idle_transitions() {
+        // Kill line 184 mutant: test Fault -> IdleLimp transition
+        let mut fsm = StateMachine::new(FsmConfig::default());
+
+        // Enter fault state
+        fsm.enter_fault(FaultReason::EStop);
+        assert_eq!(fsm.state_name(), StateName::Fault);
+        assert_eq!(fsm.fault_reason(), Some(&FaultReason::EStop));
+
+        // Clear fault to idle
+        fsm.clear_fault_to_idle();
+
+        // Should transition back to IdleLimp
+        assert_eq!(fsm.state_name(), StateName::IdleLimp);
+        assert_eq!(fsm.fault_reason(), None);
+    }
+
+    #[test]
+    fn test_tick_ramp_interpolation_exact() {
+        // Kill lines 214-224 mutants: verify lerp interpolation at specific alpha values
+        let start_q = [0.0; NUM_JOINTS];
+        let goal_q = [1.0; NUM_JOINTS];
+
+        // Test at alpha = 0.25
+        let alpha_25 = 0.25;
+        let expected_25 = alpha_25; // lerp(0.0, 1.0, 0.25) = 0.25
+        let result_25 = lerp_joints(&start_q, &goal_q, alpha_25);
+        for i in 0..NUM_JOINTS {
+            assert!((result_25[i] - expected_25).abs() < 1e-9);
+        }
+
+        // Test at alpha = 0.5
+        let alpha_50 = 0.5;
+        let expected_50 = 0.5; // lerp(0.0, 1.0, 0.5) = 0.5
+        let result_50 = lerp_joints(&start_q, &goal_q, alpha_50);
+        for i in 0..NUM_JOINTS {
+            assert!((result_50[i] - expected_50).abs() < 1e-9);
+        }
+
+        // Test at alpha = 0.75
+        let alpha_75 = 0.75;
+        let expected_75 = 0.75; // lerp(0.0, 1.0, 0.75) = 0.75
+        let result_75 = lerp_joints(&start_q, &goal_q, alpha_75);
+        for i in 0..NUM_JOINTS {
+            assert!((result_75[i] - expected_75).abs() < 1e-9);
+        }
+
+        // Test completion at alpha = 1.0
+        let alpha_100 = 1.0;
+        let expected_100 = 1.0;
+        let result_100 = lerp_joints(&start_q, &goal_q, alpha_100);
+        for i in 0..NUM_JOINTS {
+            assert!((result_100[i] - expected_100).abs() < 1e-9);
+        }
+
+        // Directly drive StateMachine::tick_ramp with via_spider=true (duration=2.0s)
+        // at alpha=0.25, 0.50, 0.75, and 1.00 to kill all 12 tick_ramp mutants.
+        let mut fsm = StateMachine::new(FsmConfig::default());
+        let start = [0.1; NUM_JOINTS];
+        let target_mode = LocomotionMode::Crab;
+        let crab_q = default_joint_pos(target_mode);
+
+        let cmd_25 = fsm.tick_ramp(target_mode, start, 0.0, 0.5, true, true);
+        assert_eq!(fsm.state_name(), StateName::Transitioning);
+        for i in 0..NUM_JOINTS {
+            let exp = start[i] + (SPIDER_Q[i] - start[i]) * 0.5;
+            assert!((cmd_25.target_positions_rad[i] - exp).abs() < 1e-9);
+        }
+
+        let cmd_50 = fsm.tick_ramp(target_mode, start, 0.5, 0.5, true, true);
+        assert_eq!(fsm.state_name(), StateName::Transitioning);
+        for i in 0..NUM_JOINTS {
+            assert!((cmd_50.target_positions_rad[i] - SPIDER_Q[i]).abs() < 1e-9);
+        }
+
+        let cmd_75 = fsm.tick_ramp(target_mode, start, 1.0, 0.5, true, true);
+        assert_eq!(fsm.state_name(), StateName::Transitioning);
+        for i in 0..NUM_JOINTS {
+            let exp = SPIDER_Q[i] + (crab_q[i] - SPIDER_Q[i]) * 0.5;
+            assert!((cmd_75.target_positions_rad[i] - exp).abs() < 1e-9);
+        }
+
+        let cmd_100 = fsm.tick_ramp(target_mode, start, 1.5, 0.5, true, true);
+        assert_eq!(fsm.state_name(), StateName::Walking);
+        for i in 0..NUM_JOINTS {
+            assert!((cmd_100.target_positions_rad[i] - crab_q[i]).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn test_tick_idle_limp_logical_or() {
+        // Kill line 263 mutant: test && vs || by testing when only one condition holds
+        // Test case 1: Both conditions hold (cos_g good AND q_rms good) -> should Stand
+        let good_sensor = SensorFrame {
+            joint_positions_rad: THING_Q,
+            joint_velocities_rad_s: [0.0; NUM_JOINTS],
+            imu_ang_vel_rad_s: [0.0; 3],
+            projected_gravity_body: THING_GRAV,
+            fault_flags: 0,
+        };
+
+        let mut fsm1 = StateMachine::new(FsmConfig::default());
+        let dt = Duration::from_millis(20);
+
+        let _ = fsm1.tick(
+            dt,
+            &good_sensor,
+            CmdVel::default(),
+            Some(ModeCommand::Stand),
+            Some(FallStatus {
+                fallen: false,
+                landed: true,
+                cos_g: 1.0,
+                gyro_norm: 0.0,
+                seq: 1,
+            }),
+            &mut ZeroPolicyEvaluator,
+        );
+
+        // Should transition to StandingUp (both conditions met)
+        assert_eq!(fsm1.state_name(), StateName::StandingUp);
+
+        // Test case 2: Only one condition holds (bad gravity) -> should Recover
+        let bad_gravity_sensor = SensorFrame {
+            joint_positions_rad: THING_Q,
+            joint_velocities_rad_s: [0.0; NUM_JOINTS],
+            imu_ang_vel_rad_s: [0.0; 3],
+            projected_gravity_body: [1.0, 0.0, 0.0], // Bad gravity
+            fault_flags: 0,
+        };
+
+        let mut fsm2 = StateMachine::new(FsmConfig::default());
+        let _ = fsm2.tick(
+            dt,
+            &bad_gravity_sensor,
+            CmdVel::default(),
+            Some(ModeCommand::Stand),
+            Some(FallStatus {
+                fallen: false,
+                landed: true,
+                cos_g: 1.0,
+                gyro_norm: 0.0,
+                seq: 1,
+            }),
+            &mut ZeroPolicyEvaluator,
+        );
+
+        // Should transition to Recovering (one condition failed)
+        assert_eq!(fsm2.state_name(), StateName::Recovering);
+    }
+
+    #[test]
+    fn test_tick_walking_phase_wrapping() {
+        // Kill line 313 mutant: test phase wrapping with % operator
+        let mut fsm = StateMachine::new(FsmConfig::default());
+        let mut pol = ZeroPolicyEvaluator;
+        let dt = Duration::from_millis(20);
+
+        // Get into Walking state
+        let upright = SensorFrame {
+            joint_positions_rad: THING_Q,
+            joint_velocities_rad_s: [0.0; NUM_JOINTS],
+            imu_ang_vel_rad_s: [0.0; 3],
+            projected_gravity_body: THING_GRAV,
+            fault_flags: 0,
+        };
+
+        // Stand first
+        let _ = fsm.tick(
+            dt,
+            &upright,
+            CmdVel::default(),
+            Some(ModeCommand::Stand),
+            Some(FallStatus {
+                fallen: false,
+                landed: true,
+                cos_g: 1.0,
+                gyro_norm: 0.0,
+                seq: 1,
+            }),
+            &mut pol,
+        );
+
+        // Ramp to Walking
+        for _ in 0..80 {
+            let _ = fsm.tick(
+                dt,
+                &upright,
+                CmdVel::default(),
+                None,
+                Some(FallStatus {
+                    fallen: false,
+                    landed: true,
+                    cos_g: 1.0,
+                    gyro_norm: 0.0,
+                    seq: 1,
+                }),
+                &mut pol,
+            );
+        }
+
+        assert_eq!(fsm.state_name(), StateName::Walking);
+
+        // Run enough ticks to wrap phase past 1.0 (at 1.55 Hz, need > 1/1.55 = ~0.645s)
+        // Do 50 ticks = 1.0s to ensure wrapping
+        for _ in 0..50 {
+            let _ = fsm.tick(
+                dt,
+                &upright,
+                CmdVel::default(),
+                None,
+                Some(FallStatus {
+                    fallen: false,
+                    landed: true,
+                    cos_g: 1.0,
+                    gyro_norm: 0.0,
+                    seq: 1,
+                }),
+                &mut pol,
+            );
+        }
+
+        // Verify phase stays in [0.0, TAU) range (modulo operation working)
+        if let RobotState::Walking { phase_rad, .. } = fsm.state() {
+            assert!(
+                *phase_rad >= 0.0 && *phase_rad < TAU,
+                "Phase {} should be in [0.0, TAU={})",
+                phase_rad,
+                TAU
+            );
+        } else {
+            panic!("Expected Walking state");
+        }
+    }
+
+    #[test]
+    fn test_helper_lerp_joints_exact() {
+        // Kill helper mutants: test lerp_joints with exact values
+        let a = [1.0; NUM_JOINTS];
+        let b = [5.0; NUM_JOINTS];
+
+        // lerp(1.0, 5.0, 0.25) = 1.0 + (5.0 - 1.0) * 0.25 = 1.0 + 1.0 = 2.0
+        let result = lerp_joints(&a, &b, 0.25);
+        for i in 0..NUM_JOINTS {
+            assert!((result[i] - 2.0).abs() < 1e-9);
+        }
+
+        // lerp(1.0, 5.0, 0.5) = 3.0
+        let result = lerp_joints(&a, &b, 0.5);
+        for i in 0..NUM_JOINTS {
+            assert!((result[i] - 3.0).abs() < 1e-9);
+        }
+
+        // lerp(1.0, 5.0, 0.0) = 1.0
+        let result = lerp_joints(&a, &b, 0.0);
+        for i in 0..NUM_JOINTS {
+            assert!((result[i] - 1.0).abs() < 1e-9);
+        }
+
+        // lerp(1.0, 5.0, 1.0) = 5.0
+        let result = lerp_joints(&a, &b, 1.0);
+        for i in 0..NUM_JOINTS {
+            assert!((result[i] - 5.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn test_helper_joint_rms_exact() {
+        // Kill helper mutants: test joint_rms with distinct values
+        let a = [0.0; NUM_JOINTS];
+        let b = [2.0; NUM_JOINTS];
+
+        // RMS of differences: sqrt((2^2 * 20) / 20) = sqrt(4) = 2.0
+        let result = joint_rms(&a, &b);
+        assert!((result - 2.0).abs() < 1e-9);
+
+        // Test with different values
+        let mut c = [0.0; NUM_JOINTS];
+        c[0] = 1.0;
+        c[1] = -1.0;
+
+        let result = joint_rms(&a, &c);
+        // RMS: sqrt((1 + 1) / 20) = sqrt(0.1) ≈ 0.3162
+        assert!(result > 0.0);
+        assert!(result < 1.0);
+    }
+
+    #[test]
+    fn test_helper_joint_vel_rms_exact() {
+        // Kill helper mutants: test joint_vel_rms with non-uniform velocities
+        let mut velocities = [0.0; NUM_JOINTS];
+        velocities[0] = 3.0;
+        velocities[1] = 4.0;
+
+        // RMS: sqrt((9 + 16) / 20) = sqrt(25/20) = sqrt(1.25) ≈ 1.118
+        let result = joint_vel_rms(&velocities);
+        assert!(result > 1.0 && result < 1.2);
+
+        // Test with uniform velocity
+        let uniform = [5.0; NUM_JOINTS];
+        let result = joint_vel_rms(&uniform);
+        // RMS: sqrt((25 * 20) / 20) = sqrt(25) = 5.0
+        assert!((result - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_helper_vec3_norm_exact() {
+        // Kill helper mutants: test vec3_norm with exact values
+
+        // [3.0, -4.0, 0.0] -> sqrt(9 + 16 + 0) = sqrt(25) = 5.0
+        let v1 = [3.0, -4.0, 0.0];
+        let norm1 = vec3_norm(v1);
+        assert!((norm1 - 5.0).abs() < 1e-9);
+
+        // [1.0, 2.0, 2.0] -> sqrt(1 + 4 + 4) = sqrt(9) = 3.0
+        let v2 = [1.0, 2.0, 2.0];
+        let norm2 = vec3_norm(v2);
+        assert!((norm2 - 3.0).abs() < 1e-9);
+
+        // [0.0, 0.0, 0.0] -> 0.0
+        let v3 = [0.0, 0.0, 0.0];
+        let norm3 = vec3_norm(v3);
+        assert!((norm3 - 0.0).abs() < 1e-9);
+
+        // [1.0, 0.0, 0.0] -> 1.0
+        let v4 = [1.0, 0.0, 0.0];
+        let norm4 = vec3_norm(v4);
+        assert!((norm4 - 1.0).abs() < 1e-9);
+
+        // [0.0, -1.0, 0.0] -> 1.0 (negative component squared is positive)
+        let v5 = [0.0, -1.0, 0.0];
+        let norm5 = vec3_norm(v5);
+        assert!((norm5 - 1.0).abs() < 1e-9);
+
+        // [0.0, 0.0, -3.0] -> 3.0 (kills z*z -> z+z mutant where 2*2 == 2+2)
+        assert!((vec3_norm([0.0, 0.0, 3.0]) - 3.0).abs() < 1e-9);
+        assert!((vec3_norm([0.0, 0.0, -3.0]) - 3.0).abs() < 1e-9);
     }
 }

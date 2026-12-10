@@ -560,5 +560,53 @@ mod tests {
             Some(0x0079),
             Some(0x0006),
         ));
+        // Partial vendor-only or product-only match must be rejected
+        assert!(!is_xbox_360_wireless_receiver(
+            "Other Microsoft Device",
+            Some(0x045e),
+            Some(0x0001),
+        ));
+        assert!(!is_xbox_360_wireless_receiver(
+            "Other Vendor Device",
+            Some(0x0001),
+            Some(0x02a1),
+        ));
+    }
+
+    #[test]
+    fn deadzone_exact_boundaries_and_crlf_split_chunks() {
+        // Exact deadzone threshold (0.10): strict `<` means 0.10 passes through, 0.099 -> 0.0
+        assert_eq!(apply_deadzone(0.099), 0.0);
+        assert_eq!(apply_deadzone(-0.099), 0.0);
+        assert!((apply_deadzone(0.10) - 0.10).abs() < 1e-6);
+        assert!((apply_deadzone(-0.10) + 0.10).abs() < 1e-6);
+        assert_eq!(apply_deadzone(f32::NEG_INFINITY), 0.0);
+
+        // CrLfWriter with empty slice and split `\r` / `\n` across write calls
+        let mut out = Vec::new();
+        {
+            let mut w = CrLfWriter::new(&mut out);
+            w.write_all(b"").unwrap();
+            w.write_all(b"a\r").unwrap();
+            w.write_all(b"\nb\n").unwrap();
+            w.flush().unwrap();
+        }
+        assert_eq!(out, b"a\r\nb\r\n");
+
+        // resolve_active_input stays in Xbox when controller remains present
+        let mut cmd = CmdVel {
+            vx: 0.1,
+            vy: 0.0,
+            wz: 0.2,
+            seq: 5,
+        };
+        let mut lb = true;
+        let mut rb = false;
+        let (mode, switched) =
+            resolve_active_input(ActiveInput::Xbox, true, &mut cmd, &mut lb, &mut rb);
+        assert_eq!(mode, ActiveInput::Xbox);
+        assert!(!switched);
+        assert_eq!(cmd.vx, 0.1);
+        assert!(lb && !rb);
     }
 }

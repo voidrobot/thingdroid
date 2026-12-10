@@ -304,4 +304,97 @@ mod tests {
         }
         assert!(st.fallen);
     }
+
+    #[test]
+    fn gyro_norm_arithmetic_mutations_change_landing() {
+        let cfg = default_cfg();
+        let threshold = cfg.land_gyro_threshold;
+        let eps = 1e-3;
+        let below = threshold - eps;
+        let above = threshold + eps;
+
+        // Axis-isolated and multi-axis vectors kill all `* -> +`, `+ -> -`, `+ -> *` mutants
+        // in `gyro_norm = (g[0]*g[0] + g[1]*g[1] + g[2]*g[2]).sqrt()`.
+        let cases = [
+            ([below, 0.0, 0.0], true),
+            ([-below, 0.0, 0.0], true),
+            ([0.0, below, 0.0], true),
+            ([0.0, -below, 0.0], true),
+            ([0.0, 0.0, below], true),
+            ([0.0, 0.0, -below], true),
+            ([above, 0.0, 0.0], false),
+            ([-above, 0.0, 0.0], false),
+            ([0.0, above, 0.0], false),
+            ([0.0, -above, 0.0], false),
+            ([0.0, 0.0, above], false),
+            ([0.0, 0.0, -above], false),
+            // sqrt(0.8^2 + 0.8^2) = 1.131 > 1.0 (not landed), while 0.8^2 - 0.8^2 = 0 (landed if + -> -)
+            ([0.8 * threshold, 0.8 * threshold, 0.0], false),
+            ([0.0, 0.8 * threshold, 0.8 * threshold], false),
+            // sqrt(0.6^2 + 0.6^2 + 0.6^2) = 1.039 > 1.0 (not landed), while product < threshold
+            ([0.6 * threshold, 0.6 * threshold, 0.6 * threshold], false),
+        ];
+
+        for (gyro, expected_landed) in cases {
+            let mut det = FallDetector::new(default_cfg());
+            let mut st = det.update(0.02, LocomotionMode::Spider, SPIDER_GRAV, gyro, 0);
+            for seq in 1..=30 {
+                st = det.update(0.02, LocomotionMode::Spider, SPIDER_GRAV, gyro, seq);
+            }
+            assert_eq!(st.landed, expected_landed, "gyro vector {gyro:?}");
+        }
+    }
+
+    #[test]
+    fn tilt_and_gyro_thresholds_use_strict_less_than() {
+        // Construct unit vector `g` with exact cos_sim(g, SPIDER_GRAV) == tilt_cos_threshold.
+        let cfg = default_cfg();
+        let c = cfg.tilt_cos_threshold;
+        let u = SPIDER_GRAV;
+        let u_norm = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
+        let u_hat = [u[0] / u_norm, u[1] / u_norm, u[2] / u_norm];
+        // Orthogonal unit vector in the xz-plane: [-u_hat[2], 0, u_hat[0]] normalized.
+        let o_raw = [-u_hat[2], 0.0, u_hat[0]];
+        let o_norm = (o_raw[0] * o_raw[0] + o_raw[2] * o_raw[2]).sqrt();
+        let o_hat = [o_raw[0] / o_norm, 0.0, o_raw[2] / o_norm];
+        let s = (1.0 - c * c).sqrt();
+        let grav_exact = [
+            c * u_hat[0] + s * o_hat[0],
+            c * u_hat[1] + s * o_hat[1],
+            c * u_hat[2] + s * o_hat[2],
+        ];
+
+        // Exact cos_g == tilt_cos_threshold (or +1e-12 guard against f64 rounding) must NOT tilt.
+        // To test `<` vs `<=` precisely, check that cos_g == tilt_cos_threshold is not tilted.
+        let mut det = FallDetector::new(default_cfg());
+        det.cfg.tilt_cos_threshold =
+            thingdroid_core::stance::gravity_cos_sim(grav_exact, LocomotionMode::Spider);
+        let mut st = det.update(0.02, LocomotionMode::Spider, grav_exact, [0.0; 3], 0);
+        for seq in 1..=10 {
+            st = det.update(0.02, LocomotionMode::Spider, grav_exact, [0.0; 3], seq);
+        }
+        assert!(
+            !st.fallen,
+            "exact cos_g == tilt_cos_threshold must not trigger fall"
+        );
+
+        // Gyro norm strictly equal to land_gyro_threshold must NOT qualify as still (`<`).
+        let mut det = FallDetector::new(default_cfg());
+        let gyro_threshold = det.cfg.land_gyro_threshold;
+        let mut landed = false;
+        for seq in 0..=25 {
+            let s = det.update(
+                0.02,
+                LocomotionMode::Spider,
+                SPIDER_GRAV,
+                [gyro_threshold, 0.0, 0.0],
+                seq,
+            );
+            landed = s.landed;
+        }
+        assert!(
+            !landed,
+            "exact gyro_norm == land_gyro_threshold must not trigger landing"
+        );
+    }
 }

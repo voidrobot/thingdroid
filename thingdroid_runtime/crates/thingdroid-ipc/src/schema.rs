@@ -210,4 +210,116 @@ mod tests {
             r#"{"kind":"reset_flat_palm"}"#
         );
     }
+
+    #[test]
+    fn all_ipc_messages_roundtrip_json_and_keys() {
+        let cv = CmdVel {
+            vx: 0.25,
+            vy: -0.15,
+            wz: 0.5,
+            seq: 9,
+        };
+        assert_eq!(cv.as_array(), [0.25, -0.15, 0.5]);
+        let cv_rt: CmdVel = serde_json::from_str(&serde_json::to_string(&cv).unwrap()).unwrap();
+        assert_eq!(cv_rt, cv);
+
+        let fs = FallStatus {
+            fallen: true,
+            landed: false,
+            cos_g: 0.42,
+            gyro_norm: 1.5,
+            seq: 11,
+        };
+        let fs_rt: FallStatus = serde_json::from_str(&serde_json::to_string(&fs).unwrap()).unwrap();
+        assert_eq!(fs_rt.fallen, fs.fallen);
+        assert_eq!(fs_rt.landed, fs.landed);
+        assert!((fs_rt.cos_g - 0.42).abs() < 1e-12);
+        assert!((fs_rt.gyro_norm - 1.5).abs() < 1e-12);
+        assert_eq!(fs_rt.seq, 11);
+
+        let mode_cmds = [
+            ModeCommand::Stand,
+            ModeCommand::Limp,
+            ModeCommand::Recover,
+            ModeCommand::EStop,
+            ModeCommand::ResetFault,
+            ModeCommand::SetLocomotionMode {
+                mode: LocomotionMode::Spider,
+            },
+        ];
+        for mc in mode_cmds {
+            let rt: ModeCommand =
+                serde_json::from_str(&serde_json::to_string(&mc).unwrap()).unwrap();
+            assert_eq!(rt, mc);
+        }
+
+        let disturbs = [
+            SimDisturbCmd::KnockOver {
+                roll_deg: 110.0,
+                pitch_deg: 15.0,
+            },
+            SimDisturbCmd::ResetFlatPalm,
+        ];
+        for dist in disturbs {
+            let s = serde_json::to_string(&dist).unwrap();
+            let rt: SimDisturbCmd = serde_json::from_str(&s).unwrap();
+            assert_eq!(rt, dist);
+        }
+
+        let hello_req = HalHelloReq {
+            protocol: 1,
+            joints: NUM_JOINTS,
+        };
+        let hello_rt: HalHelloReq =
+            serde_json::from_str(&serde_json::to_string(&hello_req).unwrap()).unwrap();
+        assert_eq!(hello_rt.protocol, 1);
+        assert_eq!(hello_rt.joints, NUM_JOINTS);
+
+        let step_req = HalStepReq {
+            target_positions_rad: [0.1; NUM_JOINTS],
+            position_p_gain: 600,
+            max_current_a: 0.8,
+            torque_enabled: true,
+        };
+        let step_rt: HalStepReq =
+            serde_json::from_str(&serde_json::to_string(&step_req).unwrap()).unwrap();
+        assert_eq!(step_rt.position_p_gain, 600);
+        assert!(step_rt.torque_enabled);
+        assert!((step_rt.max_current_a - 0.8).abs() < 1e-12);
+
+        assert_eq!(<CmdVel as Topic>::KEY, KEY_CMD_VEL);
+        assert_eq!(<FallStatus as Topic>::KEY, KEY_SAFETY_FALL);
+        assert_eq!(<ModeCommand as Topic>::KEY, KEY_CMD_MODE);
+        assert_eq!(<SensorTelemetry as Topic>::KEY, KEY_SENSORS);
+        assert_eq!(<RobotTelemetry as Topic>::KEY, KEY_STATE);
+        assert_eq!(<SimDisturbCmd as Topic>::KEY, KEY_SIM_DISTURB);
+        assert_eq!(<HalHello as Procedure>::KEY, KEY_HAL_HELLO);
+        assert_eq!(<HalStep as Procedure>::KEY, KEY_HAL_STEP);
+    }
+
+    #[test]
+    fn cmd_vel_is_finite_checks_all_three_axes() {
+        let ok = CmdVel {
+            vx: 0.1,
+            vy: -0.2,
+            wz: 0.3,
+            seq: 1,
+        };
+        assert!(ok.is_finite());
+        assert!(!(CmdVel { vx: f64::NAN, ..ok }).is_finite());
+        assert!(
+            !(CmdVel {
+                vy: f64::INFINITY,
+                ..ok
+            })
+            .is_finite()
+        );
+        assert!(
+            !(CmdVel {
+                wz: f64::NEG_INFINITY,
+                ..ok
+            })
+            .is_finite()
+        );
+    }
 }

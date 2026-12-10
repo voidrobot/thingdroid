@@ -129,4 +129,101 @@ mod tests {
             -1.0
         );
     }
+
+    #[test]
+    fn gravity_cos_sim_norm_boundary() {
+        // Line 104 guard is `norm < 1e-8`: exact 1e-8 norm must compute cosine similarity,
+        // whereas 0.5e-8 must return the fail-safe -1.0.
+        let v_at_boundary: [f64; 3] = [0.0, 0.0, -1e-8];
+        let actual_at_boundary = gravity_cos_sim(v_at_boundary, LocomotionMode::HermitCrab);
+        assert!(
+            (actual_at_boundary - 0.908541).abs() < 1e-5,
+            "norm == 1e-8 should not trigger < 1e-8 guard, got {actual_at_boundary}"
+        );
+
+        let v_below: [f64; 3] = [0.0, 0.0, -0.5e-8];
+        assert_eq!(gravity_cos_sim(v_below, LocomotionMode::HermitCrab), -1.0);
+    }
+
+    #[test]
+    fn gait_freq_hz_matches_expected_per_mode() {
+        assert_eq!(gait_freq_hz(LocomotionMode::HermitCrab), 1.2);
+        assert_eq!(gait_freq_hz(LocomotionMode::Spider), 1.2);
+        assert_eq!(gait_freq_hz(LocomotionMode::Crab), 1.2);
+        assert_eq!(gait_freq_hz(LocomotionMode::Thing), 1.55);
+    }
+
+    #[test]
+    fn clamp_joint_targets_respects_min_and_max_with_margin() {
+        // Independent physical joint lower limits (rad) from thingdroid_right.xml.
+        let expected_q_min: [f64; NUM_JOINTS] = [
+            -0.0349, -1.6581, -0.1745, -0.1745, -0.3840, -0.0698, -0.1745, -0.1745, -1.1345,
+            -0.0698, -0.1745, -0.1745, -1.3090, -0.0698, -0.1745, -0.1745, -1.3090, -0.0698,
+            -0.1745, -0.1745,
+        ];
+        let mut targets = [-10.0; NUM_JOINTS];
+        clamp_joint_targets(&mut targets);
+        for i in 0..NUM_JOINTS {
+            let expected_low = expected_q_min[i] - 1.0;
+            assert!(
+                (targets[i] - expected_low).abs() < 1e-9,
+                "joint {i}: got {}, expected {expected_low}",
+                targets[i]
+            );
+        }
+
+        let mut targets = [10.0; NUM_JOINTS];
+        clamp_joint_targets(&mut targets);
+        for i in 0..NUM_JOINTS {
+            let expected_high = Q_MAX[i] + 1.0;
+            assert!(
+                (targets[i] - expected_high).abs() < 1e-9,
+                "joint {i}: got {}, expected {expected_high}",
+                targets[i]
+            );
+        }
+
+        let mut in_range = [0.0; NUM_JOINTS];
+        clamp_joint_targets(&mut in_range);
+        assert_eq!(in_range, [0.0; NUM_JOINTS]);
+    }
+
+    #[test]
+    #[allow(clippy::approx_constant)]
+    fn default_joint_pos_matches_modes_and_limits() {
+        // Independent literal oracles matching thingdroid_rl canonical stances.
+        let expected_hermit: [f64; NUM_JOINTS] = [
+            0.9993, -0.8428, 0.7071, 0.2876, -0.2088, 0.9679, 0.5882, 0.3135, -0.2738, 0.3532,
+            0.8248, 0.6908, -0.5584, 0.4798, 0.8143, 0.6385, -0.4752, 1.1099, 0.5918, 0.2738,
+        ];
+        let expected_spider: [f64; NUM_JOINTS] = [
+            0.9891, -0.6498, 0.7315, 0.4631, 0.9960, 0.9368, 0.4866, 0.2661, -0.0122, 0.3657,
+            0.7651, 0.6544, -0.7664, 0.5565, 0.7098, 0.5957, -1.2590, 0.9838, 0.5102, 0.3445,
+        ];
+        let expected_crab: [f64; NUM_JOINTS] = [
+            0.4392, 0.0703, 0.7755, 0.2311, 1.2689, 0.5054, 0.4892, 0.3409, 0.7866, 0.3618,
+            -0.1264, 0.3856, -1.1511, 0.3144, -0.1344, 0.4335, -1.2688, 0.3142, 0.2160, 0.4692,
+        ];
+        let expected_thing: [f64; NUM_JOINTS] = [
+            1.2384, -1.0480, 0.4510, 0.0277, 0.3475, 0.1929, 0.4869, 0.4306, 0.0321, 0.1500,
+            0.2202, 0.1597, -0.2371, 0.1500, 0.3287, 0.4385, -0.4474, 0.3579, 0.4164, 0.2635,
+        ];
+
+        assert_eq!(
+            default_joint_pos(LocomotionMode::HermitCrab),
+            &expected_hermit
+        );
+        assert_eq!(default_joint_pos(LocomotionMode::Spider), &expected_spider);
+        assert_eq!(default_joint_pos(LocomotionMode::Crab), &expected_crab);
+        assert_eq!(default_joint_pos(LocomotionMode::Thing), &expected_thing);
+
+        for mode in LocomotionMode::ALL {
+            let q = default_joint_pos(mode);
+            for j in 0..NUM_JOINTS {
+                assert!(q[j] >= Q_MIN[j] && q[j] <= Q_MAX[j]);
+            }
+            // All canonical target gravity vectors point downward in body z.
+            assert!(target_projected_gravity(mode)[2] < -0.8);
+        }
+    }
 }

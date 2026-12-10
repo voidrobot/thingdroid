@@ -97,3 +97,74 @@ pub trait RobotHal: Send {
     fn set_torque(&mut self, enabled: bool) -> Result<(), HalError>;
     fn clear_fault(&mut self) -> Result<(), HalError>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finite_sensor_frame() -> SensorFrame {
+        SensorFrame {
+            joint_positions_rad: [0.1; NUM_JOINTS],
+            joint_velocities_rad_s: [0.2; NUM_JOINTS],
+            imu_ang_vel_rad_s: [0.3; 3],
+            projected_gravity_body: [0.0, 0.0, -1.0],
+            fault_flags: 0,
+        }
+    }
+
+    #[test]
+    fn sensor_frame_is_finite_checks_all_channels() {
+        let good = finite_sensor_frame();
+        assert!(good.is_finite());
+
+        let mut frame = finite_sensor_frame();
+        frame.joint_positions_rad[5] = f64::NAN;
+        assert!(!frame.is_finite());
+
+        let mut frame = finite_sensor_frame();
+        frame.joint_positions_rad[7] = f64::INFINITY;
+        assert!(!frame.is_finite());
+
+        let mut frame = finite_sensor_frame();
+        frame.joint_velocities_rad_s[3] = f64::NEG_INFINITY;
+        assert!(!frame.is_finite());
+
+        let mut frame = finite_sensor_frame();
+        frame.joint_velocities_rad_s[19] = f64::NAN;
+        assert!(!frame.is_finite());
+
+        let mut frame = finite_sensor_frame();
+        frame.imu_ang_vel_rad_s[1] = f64::NAN;
+        assert!(!frame.is_finite());
+
+        let mut frame = finite_sensor_frame();
+        frame.imu_ang_vel_rad_s[2] = f64::INFINITY;
+        assert!(!frame.is_finite());
+
+        let mut frame = finite_sensor_frame();
+        frame.projected_gravity_body[0] = f64::NAN;
+        assert!(!frame.is_finite());
+
+        let mut frame = finite_sensor_frame();
+        frame.projected_gravity_body[2] = f64::NEG_INFINITY;
+        assert!(!frame.is_finite());
+    }
+
+    #[test]
+    fn sensor_frame_default_and_limp_are_safe() {
+        let default_frame = SensorFrame {
+            joint_positions_rad: [0.0; NUM_JOINTS],
+            joint_velocities_rad_s: [0.0; NUM_JOINTS],
+            imu_ang_vel_rad_s: [0.0; 3],
+            projected_gravity_body: [0.0; 3],
+            fault_flags: 0,
+        };
+        assert!(default_frame.is_finite());
+
+        let limp = ActuatorCmd::limp([0.0; NUM_JOINTS], 0, 0.0);
+        assert_eq!(limp.position_p_gain, 0);
+        assert_eq!(limp.max_current_a, 0.0);
+        assert!(!limp.torque_enabled);
+        assert!(limp.target_positions_rad.iter().all(|v| v.is_finite()));
+    }
+}

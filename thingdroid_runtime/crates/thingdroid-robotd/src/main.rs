@@ -453,3 +453,58 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .map_err(|_| std::io::Error::other("robotd-50hz control thread panicked"))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use thingdroid_control::fsm::FsmConfig;
+    use thingdroid_core::{LocomotionMode, StateName};
+
+    #[test]
+    fn pop_mode_command_preserves_fifo_and_prioritizes_estop() {
+        let estop = AtomicBool::new(false);
+        let queue = Mutex::new(VecDeque::new());
+
+        assert_eq!(pop_mode_command(&estop, &queue), None);
+
+        {
+            let mut q = queue.lock().unwrap();
+            q.push_back(ModeCommand::Stand);
+            q.push_back(ModeCommand::SetLocomotionMode {
+                mode: LocomotionMode::Crab,
+            });
+            q.push_back(ModeCommand::Limp);
+        }
+
+        // Normal FIFO ordering when estop is not latched
+        assert_eq!(pop_mode_command(&estop, &queue), Some(ModeCommand::Stand));
+
+        // Latching estop preempts remaining commands, clears queue, and resets latch
+        estop.store(true, Ordering::Release);
+        assert_eq!(pop_mode_command(&estop, &queue), Some(ModeCommand::EStop));
+        assert!(!estop.load(Ordering::Acquire));
+        assert!(queue.lock().unwrap().is_empty());
+        assert_eq!(pop_mode_command(&estop, &queue), None);
+    }
+
+    #[test]
+    fn publish_telemetry_emits_current_fsm_snapshot() {
+        let (tx, rx) = watch::channel(None);
+        let fsm = StateMachine::new(FsmConfig::default());
+        let cmd = CmdVel {
+            vx: 0.12,
+            vy: -0.04,
+            wz: 0.3,
+            seq: 7,
+        };
+        publish_telemetry(&tx, &fsm, cmd, 19.8, 42);
+
+        let snap = rx.borrow().clone().expect("telemetry published");
+        assert_eq!(snap.state, StateName::IdleLimp);
+        assert_eq!(snap.locomotion_mode, LocomotionMode::Thing);
+        assert_eq!(snap.fault, None);
+        assert_eq!(snap.cmd_vel, [0.12, -0.04, 0.3]);
+        assert!((snap.loop_dt_ms - 19.8).abs() < 1e-9);
+        assert_eq!(snap.seq, 42);
+    }
+}

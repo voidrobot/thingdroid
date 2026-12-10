@@ -325,9 +325,11 @@ impl PolicyEvaluator for ZeroPolicyEvaluator {
 }
 
 #[cfg(test)]
+#[allow(clippy::needless_range_loop)]
 mod tests {
     use thingdroid_core::stance::{
-        FLAT_PALM_Q, Q_MAX, Q_MIN, Q_TARGET_MARGIN_RAD, target_projected_gravity,
+        FLAT_PALM_Q, Q_MAX, Q_MIN, Q_TARGET_MARGIN_RAD, THING_GRAV, THING_Q,
+        target_projected_gravity,
     };
 
     use super::*;
@@ -433,6 +435,303 @@ mod tests {
                         && tgt_r[i] <= Q_MAX[i] + Q_TARGET_MARGIN_RAD
                 );
             }
+        }
+    }
+
+    #[test]
+    fn test_gait_phase_obs_threshold_boundaries() {
+        // Kill lines 116-117 mutants: test cmd_norm exactly at threshold and just above/below
+
+        // Test at exact threshold (0.02 for linear): strict `>` means standing (0.0, 1.0)
+        let cmd_at_thresh = CmdVel {
+            vx: 0.02,
+            vy: 0.0,
+            wz: 0.0,
+            seq: 1,
+        };
+        let (sin_at, cos_at) = gait_phase_obs(cmd_at_thresh, 1.0);
+        assert_eq!(sin_at, 0.0);
+        assert_eq!(cos_at, 1.0);
+
+        // Test angular exact threshold (0.15): strict `>` means standing (0.0, 1.0)
+        let cmd_wz_thresh = CmdVel {
+            vx: 0.0,
+            vy: 0.0,
+            wz: 0.15,
+            seq: 1,
+        };
+        let (sin_wz_at, cos_wz_at) = gait_phase_obs(cmd_wz_thresh, 1.0);
+        assert_eq!(sin_wz_at, 0.0);
+        assert_eq!(cos_wz_at, 1.0);
+
+        let cmd_wz_above = CmdVel {
+            vx: 0.0,
+            vy: 0.0,
+            wz: 0.151,
+            seq: 1,
+        };
+        let (sin_wz_ab, cos_wz_ab) = gait_phase_obs(cmd_wz_above, 1.0);
+        assert_eq!(sin_wz_ab, 1.0_f64.sin());
+        assert_eq!(cos_wz_ab, 1.0_f64.cos());
+
+        // Test just below threshold (0.019)
+        let cmd_below = CmdVel {
+            vx: 0.019,
+            vy: 0.0,
+            wz: 0.0,
+            seq: 1,
+        };
+        let (sin_below, cos_below) = gait_phase_obs(cmd_below, 1.0);
+        // Below threshold, should be standing (0.0, 1.0)
+        assert_eq!(sin_below, 0.0);
+        assert_eq!(cos_below, 1.0);
+
+        // Test just above threshold (0.021)
+        let cmd_above = CmdVel {
+            vx: 0.021,
+            vy: 0.0,
+            wz: 0.0,
+            seq: 1,
+        };
+        let (sin_above, cos_above) = gait_phase_obs(cmd_above, 1.0);
+        // Above threshold, should be moving
+        assert_eq!(sin_above, 1.0_f64.sin());
+        assert_eq!(cos_above, 1.0_f64.cos());
+
+        // Test angular threshold (0.15)
+        let cmd_ang_below = CmdVel {
+            vx: 0.0,
+            vy: 0.0,
+            wz: 0.14,
+            seq: 1,
+        };
+        let (sin_ang_below, cos_ang_below) = gait_phase_obs(cmd_ang_below, 1.0);
+        assert_eq!(sin_ang_below, 0.0);
+        assert_eq!(cos_ang_below, 1.0);
+
+        let cmd_ang_above = CmdVel {
+            vx: 0.0,
+            vy: 0.0,
+            wz: 0.16,
+            seq: 1,
+        };
+        let (sin_ang_above, cos_ang_above) = gait_phase_obs(cmd_ang_above, 1.0);
+        assert_eq!(sin_ang_above, 1.0_f64.sin());
+        assert_eq!(cos_ang_above, 1.0_f64.cos());
+    }
+
+    #[test]
+    fn test_fill_proprio_prefix_exact_values() {
+        // Kill lines 142, 146, 150 mutants: use distinct non-zero values and check all offsets
+
+        let sensors = SensorFrame {
+            joint_positions_rad: [0.1; NUM_JOINTS], // Distinct from default
+            joint_velocities_rad_s: [0.2; NUM_JOINTS],
+            imu_ang_vel_rad_s: [0.3, -0.4, 0.5],
+            projected_gravity_body: THING_GRAV,
+            fault_flags: 0,
+        };
+        let last_action = [0.7; NUM_JOINTS];
+        let mut buf = [0.0f32; LOCOMOTION_OBS_DIM];
+
+        fill_proprio_prefix(&mut buf, LocomotionMode::Thing, &sensors, &last_action);
+
+        // Check IMU angular velocity [0..3]
+        assert!((buf[0] - 0.3).abs() < 1e-6);
+        assert!((buf[1] - (-0.4)).abs() < 1e-6);
+        assert!((buf[2] - 0.5).abs() < 1e-6);
+
+        // Check projected gravity [3..6]
+        assert!((buf[3] - THING_GRAV[0] as f32).abs() < 1e-6);
+        assert!((buf[4] - THING_GRAV[1] as f32).abs() < 1e-6);
+        assert!((buf[5] - THING_GRAV[2] as f32).abs() < 1e-6);
+
+        // Check joint position relative [6..26] - should be sensor - default
+        let default_q = default_joint_pos(LocomotionMode::Thing);
+        for i in 0..NUM_JOINTS {
+            let expected = (sensors.joint_positions_rad[i] - default_q[i]) as f32;
+            assert!(
+                (buf[6 + i] - expected).abs() < 1e-6,
+                "Joint {i}: expected {expected}, got {}",
+                buf[6 + i]
+            );
+        }
+
+        // Check joint velocities [26..46]
+        for i in 0..NUM_JOINTS {
+            let expected = sensors.joint_velocities_rad_s[i] as f32;
+            assert!(
+                (buf[26 + i] - expected).abs() < 1e-6,
+                "Joint vel {i}: expected {expected}, got {}",
+                buf[26 + i]
+            );
+        }
+
+        // Check last action [46..66]
+        for i in 0..NUM_JOINTS {
+            let expected = last_action[i] as f32;
+            assert!(
+                (buf[46 + i] - expected).abs() < 1e-6,
+                "Last action {i}: expected {expected}, got {}",
+                buf[46 + i]
+            );
+        }
+    }
+
+    #[test]
+    fn test_build_recovery_obs_populates_buffer() {
+        // Kill line 179 mutant: verify recovery obs is populated, not left all-zero
+
+        let sensors = SensorFrame {
+            joint_positions_rad: [0.15; NUM_JOINTS],
+            joint_velocities_rad_s: [0.25; NUM_JOINTS],
+            imu_ang_vel_rad_s: [0.35, -0.45, 0.55],
+            projected_gravity_body: THING_GRAV,
+            fault_flags: 0,
+        };
+        let last_action = [0.8; NUM_JOINTS];
+        let mut buf = [0.0f32; RECOVERY_OBS_DIM];
+
+        build_recovery_obs(&mut buf, LocomotionMode::Thing, &sensors, &last_action);
+
+        // Verify buffer is NOT all zeros
+        let has_nonzero = buf.iter().any(|&x| x != 0.0);
+        assert!(
+            has_nonzero,
+            "Recovery obs buffer should be populated with non-zero values"
+        );
+
+        // Verify specific offsets are populated
+        assert!(
+            buf[0] != 0.0 || buf[1] != 0.0 || buf[2] != 0.0,
+            "IMU values should be non-zero"
+        );
+        assert!(
+            buf[6] != 0.0 || buf[7] != 0.0,
+            "Joint positions should be non-zero"
+        );
+    }
+
+    #[test]
+    fn test_scale_and_clamp_targets_multiplication() {
+        // Kill line 189 mutant: test that scale * action is used, not scale + action
+
+        let default_q = [0.0; NUM_JOINTS];
+        let action = [0.2; NUM_JOINTS];
+        let scale = 0.5;
+
+        let result = scale_and_clamp_targets(&default_q, &action, scale);
+
+        // Expected: 0.0 + 0.5 * 0.2 = 0.1 (multiplication, not addition)
+        // If it were addition: 0.0 + (0.2 + 0.5) = 0.7
+        for i in 0..NUM_JOINTS {
+            assert!(
+                (result[i] - 0.1).abs() < 1e-9,
+                "Expected 0.1 (scale * action), got {}. If addition was used, would be 0.7",
+                result[i]
+            );
+        }
+
+        // Test with non-zero default
+        let default_q2 = [1.0; NUM_JOINTS];
+        let result2 = scale_and_clamp_targets(&default_q2, &action, scale);
+
+        // Expected: 1.0 + 0.5 * 0.2 = 1.1
+        for i in 0..NUM_JOINTS {
+            assert!(
+                (result2[i] - 1.1).abs() < 1e-9,
+                "Expected 1.1 (default + scale * action), got {}",
+                result2[i]
+            );
+        }
+    }
+
+    #[test]
+    fn test_zero_policy_evaluator_returns_default_pose() {
+        // Kill lines 314 & 323 mutants: test ZeroPolicyEvaluator returns exact default pose
+
+        let mut pol = ZeroPolicyEvaluator;
+        let sensors = SensorFrame {
+            joint_positions_rad: FLAT_PALM_Q,
+            joint_velocities_rad_s: [0.0; NUM_JOINTS],
+            imu_ang_vel_rad_s: [0.0; 3],
+            projected_gravity_body: THING_GRAV,
+            fault_flags: 0,
+        };
+
+        // Test locomotion inference for Thing mode (has non-zero default pose)
+        let (action, targets) = pol
+            .infer_locomotion(
+                LocomotionMode::Thing,
+                &sensors,
+                &[0.0; NUM_JOINTS],
+                CmdVel::default(),
+                0.0,
+            )
+            .unwrap();
+
+        // Action should be all zeros
+        for i in 0..NUM_JOINTS {
+            assert_eq!(
+                action[i], 0.0,
+                "ZeroPolicyEvaluator should return zero action"
+            );
+        }
+
+        // Targets should be exactly THING_Q (the default pose for Thing mode)
+        let expected_thing = THING_Q;
+        for i in 0..NUM_JOINTS {
+            assert!(
+                (targets[i] - expected_thing[i]).abs() < 1e-9,
+                "Joint {i}: expected {}, got {}",
+                expected_thing[i],
+                targets[i]
+            );
+        }
+
+        // Test recovery inference
+        let (action_rec, targets_rec) = pol
+            .infer_recovery(LocomotionMode::Thing, &sensors, &[0.0; NUM_JOINTS])
+            .unwrap();
+
+        // Action should be all zeros
+        for i in 0..NUM_JOINTS {
+            assert_eq!(
+                action_rec[i], 0.0,
+                "ZeroPolicyEvaluator recovery should return zero action"
+            );
+        }
+
+        // Targets should be exactly THING_Q
+        for i in 0..NUM_JOINTS {
+            assert!(
+                (targets_rec[i] - expected_thing[i]).abs() < 1e-9,
+                "Recovery joint {i}: expected {}, got {}",
+                expected_thing[i],
+                targets_rec[i]
+            );
+        }
+
+        // Test with other modes to ensure they return their respective defaults
+        let (action_spider, targets_spider) = pol
+            .infer_locomotion(
+                LocomotionMode::Spider,
+                &sensors,
+                &[0.0; NUM_JOINTS],
+                CmdVel::default(),
+                0.0,
+            )
+            .unwrap();
+        assert_eq!(action_spider, [0.0; NUM_JOINTS]);
+
+        let expected_spider = thingdroid_core::stance::SPIDER_Q;
+        for i in 0..NUM_JOINTS {
+            assert!(
+                (targets_spider[i] - expected_spider[i]).abs() < 1e-9,
+                "Spider joint {i}: expected {}, got {}",
+                expected_spider[i],
+                targets_spider[i]
+            );
         }
     }
 }
