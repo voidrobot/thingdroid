@@ -20,8 +20,6 @@ use crate::hal::ah_v6_ffi::{
 const MAX_SAFE_CURRENT_MA: f64 = 1000.0;
 const QUAT_NORM_EPS: f64 = 1e-6;
 #[cfg(has_ah_v6_core)]
-const ALL_FINGERS_VALID_MASK: u8 = 0x1F;
-#[cfg(has_ah_v6_core)]
 const SPIN_WAIT_MARGIN: Duration = Duration::from_micros(250);
 #[cfg(has_ah_v6_core)]
 const PRE_READ_MARGIN: Duration = Duration::from_micros(1000);
@@ -90,7 +88,7 @@ impl Default for ImuAxisMap {
 }
 
 fn default_host() -> String {
-    "192.168.1.100".to_string()
+    "auto".to_string()
 }
 fn default_motion_port() -> u16 {
     502
@@ -218,8 +216,145 @@ pub const fn pack_hardware_fault(fault_flags: u16, joint_status_raw: u16) -> u32
     ((fault_flags as u32) << 16) | ((joint_status_raw & 0x3FFF) as u32)
 }
 
+/// Parse `ip -o -4 addr show up scope global` output into unique `/24` IPv4 prefixes,
+/// skipping virtual container/bridge interfaces (`docker*`, `br-*`, `veth*`, `virbr*`).
+pub fn parse_ip_addr_subnets(output: &str) -> Vec<[u8; 3]> {
+    let mut prefixes = Vec::new();
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 4 {
+            continue;
+        }
+        let iface = parts[1];
+        if iface.starts_with("docker")
+            || iface.starts_with("br-")
+            || iface.starts_with("veth")
+            || iface.starts_with("virbr")
+        {
+            continue;
+        }
+        let Some(ip_str) = parts[3].split('/').next() else {
+            continue;
+        };
+        if let Ok(ipv4) = ip_str.parse::<std::net::Ipv4Addr>() {
+            let o = ipv4.octets();
+            let prefix = [o[0], o[1], o[2]];
+            if !prefixes.contains(&prefix) {
+                prefixes.push(prefix);
+            }
+        }
+    }
+    prefixes
+}
+
+#[cfg(has_ah_v6_core)]
+fn probe_hand_mgmt(
+    ip: std::net::Ipv4Addr,
+    port: u16,
+    timeout: Duration,
+) -> Option<(String, String)> {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+
+    const HAND_MGMT_MAGIC: u16 = 0x4D47;
+    const CMD_GET_BUILD_INFO: u8 = 0x04;
+
+    let addr = SocketAddr::from((ip, port));
+    let mut stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let _ = stream.set_nodelay(true);
+
+    let req = [
+        (HAND_MGMT_MAGIC & 0xFF) as u8,
+        (HAND_MGMT_MAGIC >> 8) as u8,
+        CMD_GET_BUILD_INFO,
+        0,
+    ];
+    stream.write_all(&req).ok()?;
+    let mut resp = [0u8; 32];
+    stream.read_exact(&mut resp).ok()?;
+    let magic = u16::from_le_bytes([resp[0], resp[1]]);
+    if magic != HAND_MGMT_MAGIC || resp[2] != CMD_GET_BUILD_INFO || resp[3] != 0x00 {
+        return None;
+    }
+    let sn_end = resp[24..32].iter().position(|&b| b == 0).unwrap_or(8);
+    let serial = String::from_utf8_lossy(&resp[24..24 + sn_end]).into_owned();
+    let serial = if serial.is_empty() {
+        "unknown".to_string()
+    } else {
+        serial
+    };
+    Some((ip.to_string(), serial))
+}
+
+/// Auto-discover an Allegro Hand V6 on local `/24` IPv4 subnets (plus `127.0.0.1..=4`)
+/// via parallel HandMgmt TCP (`mgmt_port`, default 5000) `GetBuildInfo(0x04)` probes.
+#[cfg(has_ah_v6_core)]
+pub fn discover_hand_ip(mgmt_port: u16, timeout_ms: u32) -> Result<String, HalError> {
+    use std::net::Ipv4Addr;
+    use std::sync::Mutex;
+
+    let mut candidates: Vec<Ipv4Addr> = (1..=4).map(|d| Ipv4Addr::new(127, 0, 0, d)).collect();
+    if let Ok(out) = std::process::Command::new("ip")
+        .args(["-o", "-4", "addr", "show", "up", "scope", "global"])
+        .output()
+        && out.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for [a, b, c] in parse_ip_addr_subnets(&stdout) {
+            for d in 1u8..=254u8 {
+                candidates.push(Ipv4Addr::new(a, b, c, d));
+            }
+        }
+    }
+
+    let timeout = Duration::from_millis(u64::from(timeout_ms.clamp(50, 500)));
+    let found: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    let worker_count = candidates.len().clamp(1, 64);
+    let chunk_size = candidates.len().div_ceil(worker_count);
+
+    std::thread::scope(|s| {
+        for chunk in candidates.chunks(chunk_size) {
+            let found_ref = &found;
+            s.spawn(move || {
+                for &ip in chunk {
+                    if let Some(hit) = probe_hand_mgmt(ip, mgmt_port, timeout) {
+                        found_ref.lock().unwrap().push(hit);
+                    }
+                }
+            });
+        }
+    });
+
+    let mut hits = found.into_inner().unwrap();
+    hits.sort_by(|a, b| a.0.cmp(&b.0));
+
+    match hits.len() {
+        0 => Err(HalError::Comm(format!(
+            "no Allegro Hand V6 discovered on local subnets (TCP port {mgmt_port}); specify --real-host <IP>"
+        ))),
+        1 => {
+            let (ip, serial) = hits.remove(0);
+            tracing::info!(ip = %ip, serial = %serial, port = mgmt_port, "auto-discovered Allegro Hand V6");
+            Ok(ip)
+        }
+        _ => {
+            let list: Vec<String> = hits
+                .into_iter()
+                .map(|(ip, sn)| format!("{ip} (serial={sn})"))
+                .collect();
+            Err(HalError::Comm(format!(
+                "multiple Allegro Hand V6 devices discovered [{}]; specify --real-host <IP>",
+                list.join(", ")
+            )))
+        }
+    }
+}
+
 pub struct RealHandHal {
     config: RealHandConfig,
+    resolved_host: String,
     #[cfg(has_ah_v6_core)]
     hand: Option<HandFastMotion>,
     #[cfg(has_ah_v6_core)]
@@ -256,8 +391,10 @@ impl RealHandHal {
     }
 
     pub fn from_config(config: RealHandConfig) -> Self {
+        let resolved_host = config.host.clone();
         Self {
             config,
+            resolved_host,
             #[cfg(has_ah_v6_core)]
             hand: None,
             #[cfg(has_ah_v6_core)]
@@ -281,6 +418,28 @@ impl RealHandHal {
 
     pub fn config(&self) -> &RealHandConfig {
         &self.config
+    }
+
+    pub fn resolved_host(&self) -> &str {
+        &self.resolved_host
+    }
+
+    /// Assert or release hardware E-Stop over FastMotion UDP.
+    #[cfg(has_ah_v6_core)]
+    pub fn set_estop(&mut self, enabled: bool) -> Result<(), HalError> {
+        let hand = self
+            .hand
+            .as_mut()
+            .ok_or_else(|| HalError::Comm("RealHandHal not connected".into()))?;
+        hand.set_estop(enabled)
+            .map_err(|e| HalError::Comm(format!("FastMotion set_estop failed: {e}")))
+    }
+
+    #[cfg(not(has_ah_v6_core))]
+    pub fn set_estop(&mut self, _enabled: bool) -> Result<(), HalError> {
+        Err(HalError::NotImplemented(
+            "ah-v6-sdk not installed at build time; simulation-only build",
+        ))
     }
 
     #[cfg(has_ah_v6_core)]
@@ -351,12 +510,10 @@ impl RealHandHal {
 
     #[cfg(has_ah_v6_core)]
     fn check_feedback_health(&self, res: &FastStepResult) -> Result<(), HalError> {
-        if res.finger_valid != ALL_FINGERS_VALID_MASK {
-            return Err(HalError::Comm(format!(
-                "incomplete finger telemetry mask: expected 0x{:02X}, got 0x{:02X}",
-                ALL_FINGERS_VALID_MASK, res.finger_valid
-            )));
-        }
+        // Note: `res.finger_valid` is the fingertip tactile sensor validity mask
+        // (`tactile.finger_valid_mask`), NOT motor bus health. Motor communication
+        // and hardware errors are reported via `res.joint_status` (bits 0..13) and
+        // `res.fault_flags`.
         let packed = pack_hardware_fault(res.fault_flags, res.joint_status.0);
         if packed != 0 {
             return Err(HalError::HardwareFault(packed));
@@ -456,9 +613,18 @@ impl RobotHal for RealHandHal {
         self.axis_map = ImuAxisMap::parse(&self.config.imu_axis_map)
             .map_err(|e| HalError::Comm(format!("invalid RealHandConfig: {e}")))?;
 
+        let target_host = if self.config.host.is_empty()
+            || self.config.host.eq_ignore_ascii_case("auto")
+        {
+            discover_hand_ip(self.config.mgmt_port, 200)?
+        } else {
+            self.config.host.clone()
+        };
+        self.resolved_host = target_host.clone();
+
         if !self.config.skip_mgmt_init {
             let mut mgmt = MgmtClient::connect(
-                &self.config.host,
+                &target_host,
                 self.config.mgmt_port,
                 self.config.init_timeout_ms,
             )
@@ -467,7 +633,7 @@ impl RobotHal for RealHandHal {
             match mgmt.get_build_info() {
                 Ok(info) => {
                     tracing::info!(
-                        host = %self.config.host,
+                        host = %target_host,
                         fw = %format!("{}.{}.{}", info.semver_major, info.semver_minor, info.semver_patch),
                         sha = %info.git_sha,
                         serial = %info.serial_number,
@@ -492,7 +658,7 @@ impl RobotHal for RealHandHal {
         }
 
         let opts = HandOptions {
-            ip_address: self.config.host.clone(),
+            ip_address: target_host.clone(),
             motion_port: self.config.motion_port,
             mgmt_port: self.config.mgmt_port,
             slave_id: 1,
@@ -709,6 +875,19 @@ mod tests {
 
         assert_eq!(pack_hardware_fault(0x0042, 0xC005), 0x0042_0005);
         assert_eq!(pack_hardware_fault(0, 0xC000), 0);
+    }
+
+    #[test]
+    fn parse_ip_addr_subnets_filters_virtual_interfaces_and_deduplicates() {
+        let sample = "\
+2: enp3s0    inet 192.168.40.10/24 brd 192.168.40.255 scope global enp3s0
+3: docker0   inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0
+4: br-abc    inet 172.18.0.1/16 scope global br-abc
+5: wlan0     inet 192.168.1.55/24 scope global wlan0
+6: enp3s0    inet 192.168.40.11/24 scope global enp3s0
+";
+        let prefixes = parse_ip_addr_subnets(sample);
+        assert_eq!(prefixes, vec![[192, 168, 40], [192, 168, 1]]);
     }
 
     #[cfg(not(has_ah_v6_core))]
@@ -1075,9 +1254,10 @@ mod tests {
                 }
                 hal.clear_fault().expect("clear_fault succeeds once cleared");
 
-                // Inject incomplete finger_valid -> Comm error
-                srv.state.lock().unwrap().finger_valid = 0x0F;
-                assert!(matches!(hal.step(&active), Err(HalError::Comm(_))));
+                // Partial tactile sensor mask (e.g. 0x17) must NOT block motor/IMU control
+                srv.state.lock().unwrap().finger_valid = 0x17;
+                hal.step(&active)
+                    .expect("partial tactile mask should not fail motor step");
                 srv.state.lock().unwrap().finger_valid = 0x1F;
             }
 

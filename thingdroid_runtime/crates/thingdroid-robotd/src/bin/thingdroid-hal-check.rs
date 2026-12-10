@@ -1,22 +1,31 @@
 //! `thingdroid-hal-check`: Safe hardware alignment verification utility for Allegro Hand V6 Force.
 //!
-//! Shares [`RealHandHal`] and [`RealHandConfig`] (`[real_hand]` in `default.toml`) so all checks
-//! validate the exact [`SensorFrame`] consumed by `thingdroid-robotd`.
+//! Auto-discovers the hand on local subnets by default (`host = "auto"`) and shares
+//! [`RealHandHal`] / `[real_hand]` config so all checks validate the exact [`SensorFrame`]
+//! consumed by `thingdroid-robotd`.
 
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
 use thingdroid_control::config::RuntimeConfig;
 use thingdroid_control::hal::{ActuatorCmd, RealHandHal, RobotHal};
 use thingdroid_core::NUM_JOINTS;
 
 const JOG_MAX_KP: u16 = 200;
-const JOG_MAX_CURRENT_A: f64 = 0.15;
-const JOG_MAX_DELTA_RAD: f64 = 0.10;
+const JOG_DEFAULT_CURRENT_MA: u16 = 200;
+const JOG_MAX_CURRENT_A: f64 = 0.25; // 250 mA hard safety cap (default 200 mA)
+const JOG_DEFAULT_DELTA_RAD: f64 = 0.30; // +17.2 deg (safe within all 20 XML limits, min upper=0.384)
+const JOG_MAX_DELTA_RAD: f64 = 0.35;
+const JOG_HOME_TICKS: usize = 75; // 1.50 s smooth ramp to 0.0 rad
+const JOG_MOVE_TICKS: usize = 30; // 0.60 s move / return at 50 Hz
+const JOG_HOLD_TICKS: usize = 15; // 0.30 s hold at target for visual check
+const JOG_STALL_CHECK_TICK: usize = 15; // 300 ms stall watchdog
+const JOG_STALL_MIN_MOVE_RAD: f64 = 0.03;
 const IMU_GRAVITY_PASS_DEG: f64 = 10.0;
-const GYRO_MIN_PEAK_RAD_S: f64 = 0.25;
 
 /// Canonical 20-DOF joint names matching `thingdroid_right.xml`.
 const JOINT_NAMES: [&str; NUM_JOINTS] = [
@@ -67,13 +76,41 @@ const JOINT_LIMITS_RAD: [(f64, f64); NUM_JOINTS] = [
 ];
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
-enum CheckMode {
-    /// Torque-OFF live monitor for 20-DOF joint mapping, range, IMU, and UDP RTT.
-    Passive,
-    /// Torque-OFF guided IMU axis permutation & sign check (3 static poses + 3 gyro rotations).
-    Imu,
-    /// Single-joint ultra-low-torque micro-jog (requires `--allow-torque` and `--jog-joint`).
-    Jog,
+enum ImuPose {
+    /// Hand placed flat palm-down on table (`projected_gravity_body ≈ [0, 0, -1]`).
+    PalmDown,
+    /// Wrist on table with middle finger pointing straight up (`projected_gravity_body ≈ [0, -1, 0]`).
+    FingersUp,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// One-shot torque-OFF IMU orientation alignment check (`palm-down` or `fingers-up`).
+    Imu {
+        #[arg(value_enum)]
+        pose: ImuPose,
+    },
+    /// Home all 20 joints to 0.0 rad, then sweep +0.30 rad (+17.2 deg) at 200 mA low torque.
+    Jog {
+        /// Optional single joint index `0..19` (omit to sweep all 20 joints sequentially).
+        #[arg(long)]
+        joint: Option<usize>,
+        /// Positive target jog angle from 0.0 rad (clamped to ±0.35 rad, default +0.30 rad).
+        #[arg(long, default_value_t = JOG_DEFAULT_DELTA_RAD)]
+        delta_rad: f64,
+        /// Phase current limit in mA (default 200 mA, hard-capped at 250 mA).
+        #[arg(long, default_value_t = JOG_DEFAULT_CURRENT_MA)]
+        current_ma: u16,
+    },
+    /// Torque-OFF live monitor for 20-DOF joints, IMU, and UDP RTT.
+    Passive {
+        /// Number of samples to print (0 = run until Ctrl-C).
+        #[arg(long, default_value_t = 0)]
+        samples: usize,
+        /// Display rate in Hz.
+        #[arg(long, default_value_t = 5)]
+        hz: u32,
+    },
 }
 
 #[derive(Debug, Parser)]
@@ -82,36 +119,23 @@ enum CheckMode {
     about = "Safe joint & IMU alignment verification utility for Allegro Hand V6 Force"
 )]
 struct Args {
-    #[arg(long, value_enum, default_value = "passive")]
-    mode: CheckMode,
+    #[command(subcommand)]
+    command: Command,
     #[arg(
         long,
+        global = true,
         default_value = "thingdroid/thingdroid_runtime/config/default.toml"
     )]
     config: PathBuf,
-    #[arg(long)]
+    /// Optional hand IP override (defaults to `auto` local subnet discovery).
+    #[arg(long, global = true)]
     real_host: Option<String>,
-    #[arg(long)]
+    #[arg(long, global = true)]
     real_motion_port: Option<u16>,
-    #[arg(long)]
+    #[arg(long, global = true)]
     real_mgmt_port: Option<u16>,
-    #[arg(long)]
+    #[arg(long, global = true)]
     real_skip_mgmt_init: bool,
-    /// Number of samples in passive mode (0 = run until Ctrl-C).
-    #[arg(long, default_value_t = 0)]
-    samples: usize,
-    /// Display rate in Hz for passive mode.
-    #[arg(long, default_value_t = 5)]
-    hz: u32,
-    /// Target joint index `0..19` for `--mode jog`.
-    #[arg(long)]
-    jog_joint: Option<usize>,
-    /// Jog offset in radians (clamped to ±0.10 rad).
-    #[arg(long, default_value_t = 0.08)]
-    jog_delta_rad: f64,
-    /// Required explicit safety opt-in to enable low-torque actuation in `--mode jog`.
-    #[arg(long)]
-    allow_torque: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,7 +158,6 @@ impl SignedAxis {
     }
 }
 
-/// Return the dominant axis and sign if its magnitude exceeds `min_abs`.
 fn dominant_axis_and_sign(v: [f64; 3], min_abs: f64) -> Option<SignedAxis> {
     let mut best_idx = 0usize;
     let mut best_abs = v[0].abs();
@@ -176,6 +199,19 @@ fn sanitize_jog_params(kp: u16, max_current_a: f64, delta_rad: f64) -> (u16, f64
     (safe_kp, safe_cur, safe_delta)
 }
 
+/// Choose a safe target within `JOINT_LIMITS_RAD[joint_idx]`, flipping sign if near upper bound.
+fn choose_jog_target(joint_idx: usize, q0: f64, requested_delta: f64) -> f64 {
+    let (lo, hi) = JOINT_LIMITS_RAD[joint_idx];
+    let mag = requested_delta.abs().min(JOG_MAX_DELTA_RAD);
+    let preferred = if requested_delta >= 0.0 { mag } else { -mag };
+    let cand = q0 + preferred;
+    if cand >= lo && cand <= hi {
+        cand
+    } else {
+        (q0 - preferred).clamp(lo, hi)
+    }
+}
+
 fn angle_deg(a: [f64; 3], b: [f64; 3]) -> f64 {
     let na = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
     let nb = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
@@ -186,11 +222,349 @@ fn angle_deg(a: [f64; 3], b: [f64; 3]) -> f64 {
     dot.clamp(-1.0, 1.0).acos().to_degrees()
 }
 
-fn wait_for_enter(prompt: &str) -> io::Result<()> {
-    print!("{prompt}");
-    io::stdout().flush()?;
-    let mut line = String::new();
-    io::stdin().read_line(&mut line)?;
+/// Spawn background E-Stop monitors (`Ctrl-C` signal + Enter key on stdin).
+fn spawn_estop_monitors(estop: Arc<AtomicBool>, done: Arc<AtomicBool>) {
+    let estop_sig = Arc::clone(&estop);
+    let done_sig = Arc::clone(&done);
+    std::thread::spawn(move || {
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            rt.block_on(async move {
+                let ctrl_c = tokio::signal::ctrl_c();
+                tokio::pin!(ctrl_c);
+                loop {
+                    tokio::select! {
+                        _ = &mut ctrl_c => {
+                            estop_sig.store(true, Ordering::Release);
+                            break;
+                        }
+                        _ = tokio::time::sleep(Duration::from_millis(25)) => {
+                            if done_sig.load(Ordering::Acquire) {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let estop_key = Arc::clone(&estop);
+    std::thread::spawn(move || {
+        let mut buf = String::new();
+        if io::stdin().read_line(&mut buf).is_ok() {
+            estop_key.store(true, Ordering::Release);
+        }
+    });
+}
+
+fn emergency_stop(hal: &mut RealHandHal) {
+    let _ = hal.set_estop(true);
+    let _ = hal.set_torque(false);
+}
+
+fn run_imu_pose(hal: &mut RealHandHal, pose: ImuPose) -> Result<(), Box<dyn std::error::Error>> {
+    hal.set_torque(false)?;
+
+    let (pose_name, expected_vec, expected_axis) = match pose {
+        ImuPose::PalmDown => (
+            "palm-down (손바닥 바닥)",
+            [0.0, 0.0, -1.0],
+            SignedAxis {
+                index: 2,
+                positive: false,
+            },
+        ),
+        ImuPose::FingersUp => (
+            "fingers-up (손목 바닥, 중지 하늘)",
+            [0.0, -1.0, 0.0],
+            SignedAxis {
+                index: 1,
+                positive: false,
+            },
+        ),
+    };
+
+    const SAMPLES: usize = 20;
+    let mut sum = [0.0; 3];
+    for _ in 0..SAMPLES {
+        let f = hal.read_passive_frame()?;
+        for (acc, &g) in sum.iter_mut().zip(f.projected_gravity_body.iter()) {
+            *acc += g;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let avg = [
+        sum[0] / SAMPLES as f64,
+        sum[1] / SAMPLES as f64,
+        sum[2] / SAMPLES as f64,
+    ];
+    let err_deg = angle_deg(avg, expected_vec);
+    let obs = dominant_axis_and_sign(avg, 0.5);
+    let pass = obs == Some(expected_axis) && err_deg <= IMU_GRAVITY_PASS_DEG;
+
+    println!("Hand IP : {}", hal.resolved_host());
+    println!("Pose    : {pose_name}");
+    println!(
+        "Gravity : [{:+.3}, {:+.3}, {:+.3}] (expected {}, observed {}, err={:.1} deg)",
+        avg[0],
+        avg[1],
+        avg[2],
+        expected_axis.label(),
+        obs.map(SignedAxis::label).unwrap_or("NONE"),
+        err_deg
+    );
+    if pass {
+        println!("RESULT  : PASS");
+        Ok(())
+    } else {
+        println!("RESULT  : FAIL (check `[real_hand].imu_axis_map` in config/default.toml)");
+        Err(format!(
+            "IMU pose check failed: expected {}, observed {}",
+            expected_axis.label(),
+            obs.map(SignedAxis::label).unwrap_or("NONE")
+        )
+        .into())
+    }
+}
+
+fn run_jog(
+    hal: &mut RealHandHal,
+    single_joint: Option<usize>,
+    requested_delta: f64,
+    requested_current_ma: u16,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let joints: Vec<usize> = match single_joint {
+        Some(j) if j < NUM_JOINTS => vec![j],
+        Some(j) => return Err(format!("invalid --joint {j}; expected 0..19").into()),
+        None => (0..NUM_JOINTS).collect(),
+    };
+
+    let (kp, max_cur_a, delta) = sanitize_jog_params(
+        JOG_MAX_KP,
+        f64::from(requested_current_ma) / 1000.0,
+        requested_delta,
+    );
+    let estop = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
+    spawn_estop_monitors(Arc::clone(&estop), Arc::clone(&done));
+
+    println!(
+        "=== AUTO JOG CHECK (ip={}, kp={kp}, current_limit={:.0} mA, delta={:+.2} rad, joints={}) ===",
+        hal.resolved_host(),
+        max_cur_a * 1000.0,
+        delta,
+        joints.len()
+    );
+    println!("E-STOP: Press Enter or Ctrl-C at any time for immediate torque-OFF.");
+    println!("Step 1: Homing all 20 joints to 0.0 rad (flat palm zero pose)...");
+
+    let init = hal.read_passive_frame()?;
+    let q_init = init.joint_positions_rad;
+    let zero_q = [0.0; NUM_JOINTS];
+
+    // Phase 1: Smooth linear ramp from q_init -> 0.0 rad over 1.5 s
+    for tick in 1..=JOG_HOME_TICKS {
+        if estop.load(Ordering::Acquire) {
+            emergency_stop(hal);
+            done.store(true, Ordering::Release);
+            return Err("E-STOP triggered during homing to 0.0 rad".into());
+        }
+        let alpha = tick as f64 / JOG_HOME_TICKS as f64;
+        let mut ramp_q = [0.0; NUM_JOINTS];
+        for (dst, &start) in ramp_q.iter_mut().zip(q_init.iter()) {
+            *dst = start * (1.0 - alpha);
+        }
+        let cmd = ActuatorCmd {
+            target_positions_rad: ramp_q,
+            position_p_gain: kp,
+            max_current_a: max_cur_a,
+            torque_enabled: true,
+        };
+        if let Err(e) = hal.step(&cmd) {
+            emergency_stop(hal);
+            done.store(true, Ordering::Release);
+            return Err(format!("ABORTED during homing tick {tick}: {e}").into());
+        }
+    }
+
+    // Hold at 0.0 rad briefly (0.3 s) so user can visually verify the zero pose
+    let hold_zero_cmd = ActuatorCmd {
+        target_positions_rad: zero_q,
+        position_p_gain: kp,
+        max_current_a: max_cur_a,
+        torque_enabled: true,
+    };
+    let mut homed_q = zero_q;
+    for _ in 0..JOG_HOLD_TICKS {
+        if estop.load(Ordering::Acquire) {
+            emergency_stop(hal);
+            done.store(true, Ordering::Release);
+            return Err("E-STOP triggered during zero-pose hold".into());
+        }
+        match hal.step(&hold_zero_cmd) {
+            Ok(f) => homed_q = f.joint_positions_rad,
+            Err(e) => {
+                emergency_stop(hal);
+                done.store(true, Ordering::Release);
+                return Err(format!("ABORTED during zero-pose hold: {e}").into());
+            }
+        }
+    }
+    let max_zero_err = homed_q.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    println!(
+        "Homing complete (max |q - 0| = {:.3} rad = {:.1} deg). Starting joint sweep...\n",
+        max_zero_err,
+        max_zero_err.to_degrees()
+    );
+
+    // Phase 2: Sweep each joint from 0.0 rad -> +delta -> 0.0 rad
+    let mut results: Vec<(usize, &'static str, f64, f64)> = Vec::with_capacity(joints.len());
+
+    for &joint_idx in &joints {
+        if estop.load(Ordering::Acquire) {
+            emergency_stop(hal);
+            done.store(true, Ordering::Release);
+            return Err("E-STOP triggered by user".into());
+        }
+
+        let start_q = homed_q[joint_idx];
+        let target_val = choose_jog_target(joint_idx, 0.0, delta);
+        let eff_delta = target_val - start_q;
+        println!(
+            "[{:02}/{}] {:<18} 0.000 -> {:+.3} rad ({:+.1} deg)...",
+            joint_idx + 1,
+            NUM_JOINTS,
+            JOINT_NAMES[joint_idx],
+            target_val,
+            target_val.to_degrees()
+        );
+
+        let mut moved_q = start_q;
+        for tick in 1..=JOG_MOVE_TICKS {
+            if estop.load(Ordering::Acquire) {
+                emergency_stop(hal);
+                done.store(true, Ordering::Release);
+                return Err(format!("E-STOP triggered during joint [{joint_idx:02}]").into());
+            }
+
+            let alpha = tick as f64 / JOG_MOVE_TICKS as f64;
+            let mut targets = zero_q;
+            targets[joint_idx] = target_val * alpha;
+            let move_cmd = ActuatorCmd {
+                target_positions_rad: targets,
+                position_p_gain: kp,
+                max_current_a: max_cur_a,
+                torque_enabled: true,
+            };
+
+            let frame = match hal.step(&move_cmd) {
+                Ok(f) => f,
+                Err(e) => {
+                    emergency_stop(hal);
+                    done.store(true, Ordering::Release);
+                    return Err(format!("ABORTED (HAL error) on joint [{joint_idx:02}]: {e}").into());
+                }
+            };
+            moved_q = frame.joint_positions_rad[joint_idx];
+            let progress = (moved_q - start_q) * eff_delta.signum();
+
+            if eff_delta.abs() > 0.05 && progress < -0.03 {
+                emergency_stop(hal);
+                done.store(true, Ordering::Release);
+                return Err(format!(
+                    "FAIL [REVERSED] on joint [{joint_idx:02}] {}: moved opposite ({:+.4} rad)",
+                    JOINT_NAMES[joint_idx],
+                    moved_q - start_q
+                )
+                .into());
+            }
+
+            if tick == JOG_STALL_CHECK_TICK
+                && eff_delta.abs() > 0.05
+                && progress < JOG_STALL_MIN_MOVE_RAD
+            {
+                emergency_stop(hal);
+                done.store(true, Ordering::Release);
+                return Err(format!(
+                    "FAIL [STALL] on joint [{joint_idx:02}] {}: moved only {:+.4} rad in 300 ms -> torque OFF",
+                    JOINT_NAMES[joint_idx],
+                    moved_q - start_q
+                )
+                .into());
+            }
+        }
+
+        // Hold at target for 0.3 s
+        let mut hold_targets = zero_q;
+        hold_targets[joint_idx] = target_val;
+        let hold_cmd = ActuatorCmd {
+            target_positions_rad: hold_targets,
+            position_p_gain: kp,
+            max_current_a: max_cur_a,
+            torque_enabled: true,
+        };
+        for _ in 0..JOG_HOLD_TICKS {
+            if estop.load(Ordering::Acquire) {
+                emergency_stop(hal);
+                done.store(true, Ordering::Release);
+                return Err(format!("E-STOP triggered during hold of joint [{joint_idx:02}]").into());
+            }
+            match hal.step(&hold_cmd) {
+                Ok(f) => moved_q = f.joint_positions_rad[joint_idx],
+                Err(e) => {
+                    emergency_stop(hal);
+                    done.store(true, Ordering::Release);
+                    return Err(format!("ABORTED during hold of joint [{joint_idx:02}]: {e}").into());
+                }
+            }
+        }
+
+        // Smooth return to 0.0 rad
+        for tick in 1..=JOG_MOVE_TICKS {
+            if estop.load(Ordering::Acquire) {
+                emergency_stop(hal);
+                done.store(true, Ordering::Release);
+                return Err(format!("E-STOP triggered during return of joint [{joint_idx:02}]").into());
+            }
+            let alpha = 1.0 - (tick as f64 / JOG_MOVE_TICKS as f64);
+            let mut targets = zero_q;
+            targets[joint_idx] = target_val * alpha;
+            let ret_cmd = ActuatorCmd {
+                target_positions_rad: targets,
+                position_p_gain: kp,
+                max_current_a: max_cur_a,
+                torque_enabled: true,
+            };
+            match hal.step(&ret_cmd) {
+                Ok(f) => homed_q = f.joint_positions_rad,
+                Err(e) => {
+                    emergency_stop(hal);
+                    done.store(true, Ordering::Release);
+                    return Err(format!("ABORTED on return of joint [{joint_idx:02}]: {e}").into());
+                }
+            }
+        }
+
+        println!(
+            "  => [PASS] {:<18} reached={:+.3} rad ({:+.1} deg, cmd={:+.3} rad)",
+            JOINT_NAMES[joint_idx],
+            moved_q,
+            moved_q.to_degrees(),
+            target_val
+        );
+        results.push((joint_idx, JOINT_NAMES[joint_idx], target_val, moved_q));
+    }
+
+    hal.set_torque(false)?;
+    done.store(true, Ordering::Release);
+    println!(
+        "\nJOG CHECK COMPLETE: {}/{} joints PASS (torque OFF).",
+        results.len(),
+        joints.len()
+    );
     Ok(())
 }
 
@@ -200,8 +574,7 @@ fn run_passive(hal: &mut RealHandHal, samples: usize, hz: u32) -> Result<(), Box
     let mut prev_q: Option<[f64; NUM_JOINTS]> = None;
     let mut count = 0usize;
 
-    println!("=== PASSIVE MODE (Torque FORCED OFF) ===");
-    println!("Move one finger joint at a time to verify index, sign, and XML jnt_range.");
+    println!("=== PASSIVE MODE (ip={}, Torque FORCED OFF) ===", hal.resolved_host());
     println!("Press Ctrl-C to exit.\n");
 
     loop {
@@ -223,35 +596,21 @@ fn run_passive(hal: &mut RealHandHal, samples: usize, hz: u32) -> Result<(), Box
         prev_q = Some(frame.joint_positions_rad);
 
         println!(
-            "--- sample={} | RTT={} us | fault=0x{:08X} ---",
+            "--- sample={} | RTT={} us | fault=0x{:08X} | grav=[{:+.3},{:+.3},{:+.3}] ---",
             count + 1,
             rtt_us,
-            frame.fault_flags
-        );
-        println!(
-            "IMU grav_body=[{:+.3}, {:+.3}, {:+.3}]  gyro_rad_s=[{:+.3}, {:+.3}, {:+.3}]",
+            frame.fault_flags,
             frame.projected_gravity_body[0],
             frame.projected_gravity_body[1],
             frame.projected_gravity_body[2],
-            frame.imu_ang_vel_rad_s[0],
-            frame.imu_ang_vel_rad_s[1],
-            frame.imu_ang_vel_rad_s[2],
         );
-        if let Some(idx) = moved_idx {
-            println!(
-                "ACTIVE JOINT: [{idx:02}] {}  q={:+.3} rad ({:+.1} deg)",
-                JOINT_NAMES[idx],
-                frame.joint_positions_rad[idx],
-                frame.joint_positions_rad[idx].to_degrees()
-            );
-        }
         for i in 0..NUM_JOINTS {
             let q = frame.joint_positions_rad[i];
             let (lo, hi) = JOINT_LIMITS_RAD[i];
             let flag = if is_within_joint_limit(i, q) { "OK " } else { "OUT" };
             let mark = if moved_idx == Some(i) { " <--" } else { "" };
             println!(
-                "  [{i:02}] {:<18} {:+.4} rad ({:+6.1} deg)  range=[{:+.2}, {:+.2}] [{flag}]{mark}",
+                "  [{i:02}] {:<18} {:+.4} rad ({:+6.1} deg)  [{:+.2}, {:+.2}] [{flag}]{mark}",
                 JOINT_NAMES[i],
                 q,
                 q.to_degrees(),
@@ -272,220 +631,6 @@ fn run_passive(hal: &mut RealHandHal, samples: usize, hz: u32) -> Result<(), Box
     Ok(())
 }
 
-fn run_imu_check(hal: &mut RealHandHal) -> Result<(), Box<dyn std::error::Error>> {
-    hal.set_torque(false)?;
-    println!("=== IMU AXIS & SIGN CHECK (Torque FORCED OFF) ===");
-    println!("Canonical thingdroid_right.xml root_body/imu axes:");
-    println!("  +X = pinky side   | -X = thumb side");
-    println!("  +Y = fingertips   | -Y = wrist");
-    println!("  +Z = back of hand | -Z = palm\n");
-
-    let static_poses: [(&str, [f64; 3], SignedAxis); 3] = [
-        (
-            "Pose 1/3: Place hand FLAT PALM-DOWN on table",
-            [0.0, 0.0, -1.0],
-            SignedAxis {
-                index: 2,
-                positive: false,
-            },
-        ),
-        (
-            "Pose 2/3: Point FINGERTIPS straight DOWN",
-            [0.0, 1.0, 0.0],
-            SignedAxis {
-                index: 1,
-                positive: true,
-            },
-        ),
-        (
-            "Pose 3/3: Point PINKY SIDE straight DOWN",
-            [1.0, 0.0, 0.0],
-            SignedAxis {
-                index: 0,
-                positive: true,
-            },
-        ),
-    ];
-
-    let mut all_pass = true;
-    for (desc, expected_vec, expected_axis) in static_poses {
-        wait_for_enter(&format!("{desc}, then press Enter... "))?;
-        let mut sum = [0.0; 3];
-        const N: usize = 20;
-        for _ in 0..N {
-            let f = hal.read_passive_frame()?;
-            for (acc, &g) in sum.iter_mut().zip(f.projected_gravity_body.iter()) {
-                *acc += g;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        let avg = [sum[0] / N as f64, sum[1] / N as f64, sum[2] / N as f64];
-        let err_deg = angle_deg(avg, expected_vec);
-        let obs = dominant_axis_and_sign(avg, 0.5);
-        let pass = obs == Some(expected_axis) && err_deg <= IMU_GRAVITY_PASS_DEG;
-        if !pass {
-            all_pass = false;
-        }
-        println!(
-            "  => [{}] grav_body=[{:+.3}, {:+.3}, {:+.3}] | expected {} vs observed {} | angle_err={:.1} deg\n",
-            if pass { "PASS" } else { "FAIL" },
-            avg[0],
-            avg[1],
-            avg[2],
-            expected_axis.label(),
-            obs.map(SignedAxis::label).unwrap_or("NONE"),
-            err_deg
-        );
-    }
-
-    let gyro_checks: [(&str, SignedAxis); 3] = [
-        (
-            "Gyro 1/3: Pitch FINGERTIPS UP toward back of hand (+X right-hand rule)",
-            SignedAxis {
-                index: 0,
-                positive: true,
-            },
-        ),
-        (
-            "Gyro 2/3: Roll THUMB UP / PINKY DOWN (+Y right-hand rule)",
-            SignedAxis {
-                index: 1,
-                positive: true,
-            },
-        ),
-        (
-            "Gyro 3/3: Yaw COUNTER-CLOCKWISE viewed from above (+Z right-hand rule)",
-            SignedAxis {
-                index: 2,
-                positive: true,
-            },
-        ),
-    ];
-
-    for (desc, expected_axis) in gyro_checks {
-        wait_for_enter(&format!(
-            "{desc}. Press Enter and rotate smoothly over 2 seconds... "
-        ))?;
-        let start = Instant::now();
-        let mut peak = [0.0; 3];
-        let mut peak_norm = 0.0;
-        while start.elapsed() < Duration::from_secs(2) {
-            let f = hal.read_passive_frame()?;
-            let g = f.imu_ang_vel_rad_s;
-            let norm = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
-            if norm > peak_norm {
-                peak_norm = norm;
-                peak = g;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let obs = dominant_axis_and_sign(peak, GYRO_MIN_PEAK_RAD_S);
-        let pass = obs == Some(expected_axis);
-        if !pass {
-            all_pass = false;
-        }
-        println!(
-            "  => [{}] peak_gyro=[{:+.3}, {:+.3}, {:+.3}] rad/s | expected {} vs observed {}\n",
-            if pass { "PASS" } else { "FAIL" },
-            peak[0],
-            peak[1],
-            peak[2],
-            expected_axis.label(),
-            obs.map(SignedAxis::label).unwrap_or("NONE"),
-        );
-    }
-
-    if all_pass {
-        println!("IMU AXIS CHECK: ALL PASS");
-    } else {
-        println!(
-            "IMU AXIS CHECK: MISMATCH DETECTED -> update `[real_hand].imu_axis_map` in config/default.toml and re-run."
-        );
-    }
-    Ok(())
-}
-
-fn run_jog(
-    hal: &mut RealHandHal,
-    joint_idx: usize,
-    requested_delta: f64,
-) -> Result<(), Box<dyn std::error::Error>> {
-    if joint_idx >= NUM_JOINTS {
-        return Err(format!("invalid --jog-joint {joint_idx}; expected 0..19").into());
-    }
-    let (kp, max_cur_a, delta) = sanitize_jog_params(JOG_MAX_KP, JOG_MAX_CURRENT_A, requested_delta);
-    let init = hal.read_passive_frame()?;
-    let q0 = init.joint_positions_rad;
-    let (lo, hi) = JOINT_LIMITS_RAD[joint_idx];
-    let target_val = (q0[joint_idx] + delta).clamp(lo, hi);
-    let effective_delta = target_val - q0[joint_idx];
-
-    println!("=== SINGLE-JOINT JOG (kp={kp}, max_current={max_cur_a:.2} A) ===");
-    println!(
-        "Joint [{joint_idx:02}] {}: q0={:+.4} rad -> target={:+.4} rad (delta={:+.4} rad)",
-        JOINT_NAMES[joint_idx], q0[joint_idx], target_val, effective_delta
-    );
-    println!("Ensure the hand is suspended clear of all obstacles.");
-    wait_for_enter("Press Enter to begin micro-jog... ")?;
-
-    let mut targets = q0;
-    targets[joint_idx] = target_val;
-    let move_cmd = ActuatorCmd {
-        target_positions_rad: targets,
-        position_p_gain: kp,
-        max_current_a: max_cur_a,
-        torque_enabled: true,
-    };
-
-    let mut moved_q = q0[joint_idx];
-    for tick in 0..25 {
-        match hal.step(&move_cmd) {
-            Ok(f) => {
-                moved_q = f.joint_positions_rad[joint_idx];
-                // Abort if joint diverges strongly in the opposite direction
-                if effective_delta.abs() > 0.02
-                    && (moved_q - q0[joint_idx]) * effective_delta < -0.04 * effective_delta.abs()
-                {
-                    let _ = hal.set_torque(false);
-                    return Err(format!(
-                        "ABORTED on tick {tick}: joint moved opposite to command (q0={:.4}, q={:.4}, target={:.4})",
-                        q0[joint_idx], moved_q, target_val
-                    )
-                    .into());
-                }
-            }
-            Err(e) => {
-                let _ = hal.set_torque(false);
-                return Err(format!("ABORTED on tick {tick}: {e}").into());
-            }
-        }
-    }
-
-    let ret_cmd = ActuatorCmd {
-        target_positions_rad: q0,
-        position_p_gain: kp,
-        max_current_a: max_cur_a,
-        torque_enabled: true,
-    };
-    let mut final_q = moved_q;
-    for _ in 0..25 {
-        match hal.step(&ret_cmd) {
-            Ok(f) => final_q = f.joint_positions_rad[joint_idx],
-            Err(e) => {
-                let _ = hal.set_torque(false);
-                return Err(format!("ABORTED during return: {e}").into());
-            }
-        }
-    }
-
-    hal.set_torque(false)?;
-    println!(
-        "JOG COMPLETE (torque OFF): q0={:+.4} -> moved={:+.4} -> returned={:+.4} rad",
-        q0[joint_idx], moved_q, final_q
-    );
-    Ok(())
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -500,15 +645,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "thingdroid-hal-check: simulation-only build (ah-v6-sdk >= 0.3.0 was not installed at build time)."
         );
         return Err("RealHandHal unavailable in simulation-only build".into());
-    }
-
-    if matches!(args.mode, CheckMode::Jog) {
-        if !args.allow_torque {
-            return Err("--mode jog requires explicit --allow-torque opt-in".into());
-        }
-        if args.jog_joint.is_none() {
-            return Err("--mode jog requires --jog-joint <0..19>".into());
-        }
     }
 
     let cfg = RuntimeConfig::load(&args.config)?;
@@ -531,10 +667,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut hal = RealHandHal::from_config(real_cfg);
     hal.hello()?;
 
-    let result = match args.mode {
-        CheckMode::Passive => run_passive(&mut hal, args.samples, args.hz),
-        CheckMode::Imu => run_imu_check(&mut hal),
-        CheckMode::Jog => run_jog(&mut hal, args.jog_joint.unwrap(), args.jog_delta_rad),
+    let result = match args.command {
+        Command::Imu { pose } => run_imu_pose(&mut hal, pose),
+        Command::Jog {
+            joint,
+            delta_rad,
+            current_ma,
+        } => run_jog(&mut hal, joint, delta_rad, current_ma),
+        Command::Passive { samples, hz } => run_passive(&mut hal, samples, hz),
     };
     let _ = hal.set_torque(false);
     result
@@ -554,10 +694,10 @@ mod tests {
             })
         );
         assert_eq!(
-            dominant_axis_and_sign([0.95, 0.1, 0.0], 0.5),
+            dominant_axis_and_sign([0.01, -0.98, 0.02], 0.5),
             Some(SignedAxis {
-                index: 0,
-                positive: true
+                index: 1,
+                positive: false
             })
         );
         assert_eq!(dominant_axis_and_sign([0.1, -0.2, 0.15], 0.5), None);
@@ -573,15 +713,21 @@ mod tests {
     }
 
     #[test]
-    fn jog_params_enforce_strict_safety_caps() {
+    fn jog_params_and_target_enforce_safety_caps_and_limits() {
         let (kp, cur, delta) = sanitize_jog_params(800, 1.0, 0.5);
         assert_eq!(kp, JOG_MAX_KP);
         assert!((cur - JOG_MAX_CURRENT_A).abs() < 1e-12);
         assert!((delta - JOG_MAX_DELTA_RAD).abs() < 1e-12);
 
-        let (kp2, cur2, delta2) = sanitize_jog_params(120, -0.5, -0.5);
-        assert_eq!(kp2, 120);
-        assert_eq!(cur2, 0.0);
-        assert!((delta2 + JOG_MAX_DELTA_RAD).abs() < 1e-12);
+        // All 20 joints must accept 0.0 -> +0.30 rad within XML limits
+        for j in 0..NUM_JOINTS {
+            let t = choose_jog_target(j, 0.0, JOG_DEFAULT_DELTA_RAD);
+            assert!((t - JOG_DEFAULT_DELTA_RAD).abs() < 1e-12);
+            assert!(is_within_joint_limit(j, t));
+        }
+
+        // Near upper limit -> flips direction inward
+        let t = choose_jog_target(0, 1.65, 0.30);
+        assert!(t < 1.65 && is_within_joint_limit(0, t));
     }
 }

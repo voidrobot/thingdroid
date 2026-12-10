@@ -280,7 +280,6 @@ pub struct FastStepResult {
     pub imu_gyro_rad_s: [f64; 3],
     pub joint_status: JointStatusBitmask,
     pub fault_flags: u16,
-    pub finger_valid: u8,
     pub rtt_us: u32,
 }
 
@@ -292,7 +291,6 @@ impl From<AhV6FastStepResult> for FastStepResult {
             imu_gyro_rad_s: raw.imu_gyro_rad_s,
             joint_status: JointStatusBitmask(raw.joint_status),
             fault_flags: raw.fault_flags,
-            finger_valid: raw.finger_valid,
             rtt_us: raw.rtt_us,
         }
     }

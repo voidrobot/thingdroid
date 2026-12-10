@@ -28,8 +28,9 @@ recovery_crab = "recovery_crab/policy.onnx"
 recovery_thing = "recovery_thing/policy.onnx"
 
 # Real Allegro Hand V6 Force hardware settings (FastMotion UDP, OpMode 5)
+# Set host = "auto" to auto-discover the hand on local /24 subnets (Port 5000).
 [real_hand]
-host = "192.168.1.100"
+host = "auto"
 motion_port = 502
 mgmt_port = 5000
 timeout_ms = 50
