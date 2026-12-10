@@ -97,10 +97,14 @@ pub enum ModeCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SensorTelemetry {
     pub gait: GaitMode,
-    pub positions: [f64; NUM_JOINTS],
-    pub velocities: [f64; NUM_JOINTS],
-    pub gyro: [f64; 3],
-    pub projected_gravity: [f64; 3],
+    /// Measured 20-DOF joint angles (`rad`, canonical Thumb/Index/Middle/Ring/Pinky order).
+    pub joint_positions_rad: [f64; NUM_JOINTS],
+    /// Measured 20-DOF joint angular velocities (`rad/s`, 1-step lagged `dq[t - 1]`).
+    pub joint_velocities_rad_s: [f64; NUM_JOINTS],
+    /// 3-axis body/IMU angular velocity `[wx, wy, wz]` (`rad/s`, local body frame).
+    pub imu_ang_vel_rad_s: [f64; 3],
+    /// Unit gravity vector projected into the local body frame (`R^T * [0, 0, -1]`, dimensionless).
+    pub projected_gravity_body: [f64; 3],
     pub seq: u64,
 }
 
@@ -142,19 +146,28 @@ pub struct HalHelloResp {
 /// 50 Hz HAL step command (`SimHal` -> `mujoco_sim_node.py`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct HalStepReq {
-    pub targets: [f64; NUM_JOINTS],
-    pub kp: u16,
+    /// 20-DOF target joint angles (`rad`, OpMode 5 position target).
+    pub target_positions_rad: [f64; NUM_JOINTS],
+    /// Raw DYNAMIXEL `Position P Gain` register value (`u16`, `0..=16383`, P-only `Ki = 0, Kd = 0`).
+    pub position_p_gain: u16,
+    /// Phase current ceiling (`A`, nominal `0.80 A`).
     pub max_current_a: f64,
+    /// Motor torque enable flag (`false` = zero-torque limp).
     pub torque_enabled: bool,
 }
 
 /// 50 Hz HAL step feedback (`mujoco_sim_node.py` -> `SimHal`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct HalStepResp {
-    pub positions: [f64; NUM_JOINTS],
-    pub velocities: [f64; NUM_JOINTS],
-    pub gyro: [f64; 3],
-    pub projected_gravity: [f64; 3],
+    /// Measured 20-DOF joint angles (`rad`).
+    pub joint_positions_rad: [f64; NUM_JOINTS],
+    /// Measured 20-DOF joint angular velocities (`rad/s`, 1-step lagged `dq[t - 1]`).
+    pub joint_velocities_rad_s: [f64; NUM_JOINTS],
+    /// 3-axis body/IMU angular velocity `[wx, wy, wz]` (`rad/s`, local body frame).
+    pub imu_ang_vel_rad_s: [f64; 3],
+    /// Unit gravity vector projected into the local body frame (`R^T * [0, 0, -1]`, dimensionless).
+    pub projected_gravity_body: [f64; 3],
+    /// Hardware/simulator fault bitmask (`0` = nominal).
     pub fault_flags: u32,
 }
 

@@ -150,8 +150,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 let status = detector.update(
                     dt_s,
                     sensors.gait,
-                    sensors.projected_gravity,
-                    sensors.gyro,
+                    sensors.projected_gravity_body,
+                    sensors.imu_ang_vel_rad_s,
                     sensors.seq,
                 );
                 if status.fallen != last_fallen {

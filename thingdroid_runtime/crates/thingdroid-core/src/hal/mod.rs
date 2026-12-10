@@ -23,37 +23,72 @@ pub enum HalError {
     HardwareFault(u32),
 }
 
+/// Synchronized 50 Hz proprioceptive and IMU sensor snapshot returned by [`RobotHal::step`].
+///
+/// # Canonical 20-DOF Joint Order (`allegro_hand_v6_f_right` / `thingdroid_right.xml`)
+/// - `[0..4]`: Thumb (`joint00..03` — `thumb_0..3`)
+/// - `[4..8]`: Index (`joint10..13` — `index_0..3`)
+/// - `[8..12]`: Middle (`joint20..23` — `middle_0..3`)
+/// - `[12..16]`: Ring (`joint30..33` — `ring_0..3`)
+/// - `[16..20]`: Pinky (`joint40..43` — `pinky_0..3`)
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SensorFrame {
-    pub positions: [f64; NUM_JOINTS],
-    pub velocities: [f64; NUM_JOINTS],
-    pub gyro: [f64; 3],
-    pub projected_gravity: [f64; 3],
+    /// Measured 20-DOF joint angles in radians (`rad`), ordered per the canonical joint layout above.
+    pub joint_positions_rad: [f64; NUM_JOINTS],
+    /// Measured 20-DOF joint angular velocities in radians per second (`rad/s`).
+    ///
+    /// Matches the `thingdroid_rl` training observation contract (`delay_min_lag = delay_max_lag = 1`):
+    /// backends deliver 1-step lagged velocities `dq[t - 1]` at the 50 Hz control rate.
+    pub joint_velocities_rad_s: [f64; NUM_JOINTS],
+    /// 3-axis body angular velocity `[wx, wy, wz]` in radians per second (`rad/s`),
+    /// expressed in the palm/IMU local body frame (MuJoCo `imu_ang_vel` or onboard BNO055 gyroscope).
+    pub imu_ang_vel_rad_s: [f64; 3],
+    /// Unit gravity vector `[gx, gy, gz]` projected into the palm/IMU local body frame
+    /// (`R_world_to_body * [0, 0, -1]`, dimensionless, nominal norm `1.0`).
+    /// Encodes body roll/pitch orientation relative to gravity.
+    pub projected_gravity_body: [f64; 3],
+    /// Hardware or simulator fault bitmask (`0` = nominal; any non-zero value triggers `Fault`).
     pub fault_flags: u32,
 }
 
 impl SensorFrame {
+    /// Returns `true` if all floating-point sensor channels are finite (no `NaN` or `±Inf`).
     pub fn is_finite(&self) -> bool {
-        self.positions.iter().all(|v| v.is_finite())
-            && self.velocities.iter().all(|v| v.is_finite())
-            && self.gyro.iter().all(|v| v.is_finite())
-            && self.projected_gravity.iter().all(|v| v.is_finite())
+        self.joint_positions_rad.iter().all(|v| v.is_finite())
+            && self.joint_velocities_rad_s.iter().all(|v| v.is_finite())
+            && self.imu_ang_vel_rad_s.iter().all(|v| v.is_finite())
+            && self.projected_gravity_body.iter().all(|v| v.is_finite())
     }
 }
 
+/// 50 Hz actuator command sent to [`RobotHal::step`] for DYNAMIXEL `XC330-T288-T` Bridge `OpMode 5`
+/// (current-limited position control, P-only with `Ki = 0, Kd = 0`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ActuatorCmd {
-    pub targets: [f64; NUM_JOINTS],
-    pub kp: u16,
+    /// 20-DOF target joint angles in radians (`rad`), ordered per [`SensorFrame`]'s canonical layout.
+    ///
+    /// Converted by the actuator backend to 4096-pulse/rev encoder ticks for OpMode 5 position control.
+    pub target_positions_rad: [f64; NUM_JOINTS],
+    /// Raw DYNAMIXEL `Position P Gain` register value (`u16`, range `0..=16383`, nominal `600`).
+    ///
+    /// Not SI stiffness (`N·m/rad`); applied with P-only gains (`Ki = 0, Kd = 0`) per the Sim2Real contract.
+    pub position_p_gain: u16,
+    /// Phase current ceiling in amperes (`A`, nominal `0.80 A`; DYNAMIXEL `Goal Current` 1 LSB = `1 mA`).
     pub max_current_a: f64,
+    /// Motor torque enable flag (`false` commands a zero-torque limp state while holding target registers).
     pub torque_enabled: bool,
 }
 
 impl ActuatorCmd {
-    pub fn limp(hold_positions: [f64; NUM_JOINTS], kp: u16, max_current_a: f64) -> Self {
+    /// Construct a zero-torque (`torque_enabled = false`) limp command holding `hold_positions_rad`.
+    pub fn limp(
+        hold_positions_rad: [f64; NUM_JOINTS],
+        position_p_gain: u16,
+        max_current_a: f64,
+    ) -> Self {
         Self {
-            targets: hold_positions,
-            kp,
+            target_positions_rad: hold_positions_rad,
+            position_p_gain,
             max_current_a,
             torque_enabled: false,
         }

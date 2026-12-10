@@ -188,10 +188,10 @@ impl StateMachine {
         ActuatorCmd::limp(q, self.cfg.kp, self.cfg.max_current_a)
     }
 
-    fn active_cmd(&self, targets: [f64; NUM_JOINTS]) -> ActuatorCmd {
+    fn active_cmd(&self, target_positions_rad: [f64; NUM_JOINTS]) -> ActuatorCmd {
         ActuatorCmd {
-            targets,
-            kp: self.cfg.kp,
+            target_positions_rad,
+            position_p_gain: self.cfg.kp,
             max_current_a: self.cfg.max_current_a,
             torque_enabled: true,
         }
@@ -253,15 +253,15 @@ impl StateMachine {
         }
         if matches!(mode_cmd, Some(ModeCommand::Stand | ModeCommand::Recover)) {
             self.last_action = [0.0; NUM_JOINTS];
-            let cos_g = gravity_cos_sim(sensors.projected_gravity, gait);
-            let q_rms = joint_rms(&sensors.positions, default_joint_pos(gait));
+            let cos_g = gravity_cos_sim(sensors.projected_gravity_body, gait);
+            let q_rms = joint_rms(&sensors.joint_positions_rad, default_joint_pos(gait));
             if matches!(mode_cmd, Some(ModeCommand::Stand))
                 && cos_g >= UPRIGHT_STAND_COS_MIN
                 && q_rms <= UPRIGHT_STAND_QRMS_MAX
             {
                 self.state = RobotState::StandingUp {
                     gait,
-                    start_q: sensors.positions,
+                    start_q: sensors.joint_positions_rad,
                     elapsed_s: 0.0,
                 };
             } else {
@@ -274,7 +274,7 @@ impl StateMachine {
                 };
             }
         }
-        self.limp_cmd(sensors.positions)
+        self.limp_cmd(sensors.joint_positions_rad)
     }
 
     fn tick_walking(
@@ -290,11 +290,11 @@ impl StateMachine {
             self.last_action = [0.0; NUM_JOINTS];
             self.state = RobotState::Transitioning {
                 to: next,
-                start_q: ctx.sensors.positions,
+                start_q: ctx.sensors.joint_positions_rad,
                 elapsed_s: 0.0,
                 via_spider: gait != GaitMode::Spider && next != GaitMode::Spider,
             };
-            return self.active_cmd(ctx.sensors.positions);
+            return self.active_cmd(ctx.sensors.joint_positions_rad);
         }
         if matches!(ctx.mode_cmd, Some(ModeCommand::Recover)) {
             self.last_action = [0.0; NUM_JOINTS];
@@ -304,7 +304,7 @@ impl StateMachine {
                 hold_s: 0.0,
                 attempts: 0,
             };
-            return self.limp_cmd(ctx.sensors.positions);
+            return self.limp_cmd(ctx.sensors.joint_positions_rad);
         }
 
         let next_phase = (phase_rad + TAU * gait_freq_hz(gait) * ctx.dt_s) % TAU;
@@ -325,7 +325,7 @@ impl StateMachine {
             }
             Err(e) => {
                 self.enter_fault(FaultReason::PolicyError(e.to_string()));
-                self.limp_cmd(ctx.sensors.positions)
+                self.limp_cmd(ctx.sensors.joint_positions_rad)
             }
         }
     }
@@ -361,7 +361,7 @@ impl StateMachine {
                 dwell_s: next_dwell,
             };
         }
-        self.limp_cmd(ctx.sensors.positions)
+        self.limp_cmd(ctx.sensors.joint_positions_rad)
     }
 
     fn tick_recovering(
@@ -374,10 +374,10 @@ impl StateMachine {
         policies: &mut dyn PolicyEvaluator,
     ) -> ActuatorCmd {
         let next_t = elapsed_s + ctx.dt_s;
-        let cos_g = gravity_cos_sim(ctx.sensors.projected_gravity, gait);
-        let q_rms = joint_rms(&ctx.sensors.positions, default_joint_pos(gait));
-        let gyro_norm = vec3_norm(ctx.sensors.gyro);
-        let dq_rms = joint_vel_rms(&ctx.sensors.velocities);
+        let cos_g = gravity_cos_sim(ctx.sensors.projected_gravity_body, gait);
+        let q_rms = joint_rms(&ctx.sensors.joint_positions_rad, default_joint_pos(gait));
+        let gyro_norm = vec3_norm(ctx.sensors.imu_ang_vel_rad_s);
+        let dq_rms = joint_vel_rms(&ctx.sensors.joint_velocities_rad_s);
         let settled = !ctx.fall.fallen
             && cos_g >= HANDOFF_COS_SIM_MIN
             && q_rms <= HANDOFF_QRMS_MAX
@@ -392,7 +392,7 @@ impl StateMachine {
                 phase_rad: 0.0,
             };
             // Hold current joint positions on the single handoff tick so there is no step jump.
-            return self.active_cmd(ctx.sensors.positions);
+            return self.active_cmd(ctx.sensors.joint_positions_rad);
         }
 
         if next_t >= RECOVERY_TIMEOUT_S {
@@ -407,7 +407,7 @@ impl StateMachine {
                     dwell_s: 0.0,
                 };
             }
-            return self.limp_cmd(ctx.sensors.positions);
+            return self.limp_cmd(ctx.sensors.joint_positions_rad);
         }
 
         match policies.infer_recovery(gait, ctx.sensors, &self.last_action) {
@@ -423,7 +423,7 @@ impl StateMachine {
             }
             Err(e) => {
                 self.enter_fault(FaultReason::PolicyError(e.to_string()));
-                self.limp_cmd(ctx.sensors.positions)
+                self.limp_cmd(ctx.sensors.joint_positions_rad)
             }
         }
     }
@@ -451,18 +451,18 @@ impl StateMachine {
             self.enter_fault(FaultReason::NonFiniteData);
             return self.limp_cmd(self.last_finite_q);
         }
-        self.last_finite_q = sensors.positions;
+        self.last_finite_q = sensors.joint_positions_rad;
 
         if matches!(mode_cmd, Some(ModeCommand::EStop)) {
             self.enter_fault(FaultReason::EStop);
-            return self.limp_cmd(sensors.positions);
+            return self.limp_cmd(sensors.joint_positions_rad);
         }
         if sensors.fault_flags != 0 {
             self.enter_fault(FaultReason::HalError(format!(
                 "sensor_fault_flags=0x{:08x}",
                 sensors.fault_flags
             )));
-            return self.limp_cmd(sensors.positions);
+            return self.limp_cmd(sensors.joint_positions_rad);
         }
 
         // 2. Fault state is strictly latched until explicit ResetFault.
@@ -472,7 +472,7 @@ impl StateMachine {
                 self.last_action = [0.0; NUM_JOINTS];
                 self.state = RobotState::IdleLimp { gait: g };
             }
-            return self.limp_cmd(sensors.positions);
+            return self.limp_cmd(sensors.joint_positions_rad);
         }
 
         // 3. Independent fall-detector Fail-Safe watchdog (Option 1 invariant).
@@ -486,11 +486,11 @@ impl StateMachine {
                 if let Some(ModeCommand::SetGait { gait: next }) = mode_cmd {
                     self.state = RobotState::IdleLimp { gait: next };
                 }
-                return self.limp_cmd(sensors.positions);
+                return self.limp_cmd(sensors.joint_positions_rad);
             }
             self.ever_saw_falld = true;
             self.enter_fault(FaultReason::FallDetectorTimeout);
-            return self.limp_cmd(sensors.positions);
+            return self.limp_cmd(sensors.joint_positions_rad);
         };
 
         // 4. Global Limp command from any non-Fault state.
@@ -498,7 +498,7 @@ impl StateMachine {
             let gait = self.gait();
             self.last_action = [0.0; NUM_JOINTS];
             self.state = RobotState::IdleLimp { gait };
-            return self.limp_cmd(sensors.positions);
+            return self.limp_cmd(sensors.joint_positions_rad);
         }
 
         // 5. External fall event from `thingdroid-falld` during active upright states.
@@ -517,7 +517,7 @@ impl StateMachine {
                 attempts: 0,
                 dwell_s: 0.0,
             };
-            return self.limp_cmd(sensors.positions);
+            return self.limp_cmd(sensors.joint_positions_rad);
         }
 
         // 6. Per-state transitions and command generation.
@@ -608,20 +608,20 @@ mod tests {
 
     fn upright_spider() -> SensorFrame {
         SensorFrame {
-            positions: SPIDER_Q,
-            velocities: [0.0; NUM_JOINTS],
-            gyro: [0.0; 3],
-            projected_gravity: SPIDER_GRAV,
+            joint_positions_rad: SPIDER_Q,
+            joint_velocities_rad_s: [0.0; NUM_JOINTS],
+            imu_ang_vel_rad_s: [0.0; 3],
+            projected_gravity_body: SPIDER_GRAV,
             fault_flags: 0,
         }
     }
 
     fn upright_thing() -> SensorFrame {
         SensorFrame {
-            positions: THING_Q,
-            velocities: [0.0; NUM_JOINTS],
-            gyro: [0.0; 3],
-            projected_gravity: THING_GRAV,
+            joint_positions_rad: THING_Q,
+            joint_velocities_rad_s: [0.0; NUM_JOINTS],
+            imu_ang_vel_rad_s: [0.0; 3],
+            projected_gravity_body: THING_GRAV,
             fault_flags: 0,
         }
     }
@@ -860,13 +860,13 @@ mod tests {
         let mut pol = ZeroPolicyEvaluator;
         let dt = Duration::from_millis(20);
         let mut bad = upright_spider();
-        bad.positions[3] = f64::NAN;
+        bad.joint_positions_rad[3] = f64::NAN;
 
         let cmd = fsm.tick(dt, &bad, CmdVel::default(), None, ok_fall(), &mut pol);
         assert_eq!(fsm.state_name(), StateName::Fault);
         assert_eq!(fsm.fault_reason(), Some(&FaultReason::NonFiniteData));
         assert!(!cmd.torque_enabled);
-        assert!(cmd.targets.iter().all(|v| v.is_finite()));
+        assert!(cmd.target_positions_rad.iter().all(|v| v.is_finite()));
     }
 
     #[test]
@@ -910,10 +910,10 @@ mod tests {
         let mut pol = ZeroPolicyEvaluator;
         let dt = Duration::from_millis(20);
         let tilted = SensorFrame {
-            positions: FLAT_PALM_Q,
-            velocities: [0.0; NUM_JOINTS],
-            gyro: [0.0; 3],
-            projected_gravity: [1.0, 0.0, 0.0],
+            joint_positions_rad: FLAT_PALM_Q,
+            joint_velocities_rad_s: [0.0; NUM_JOINTS],
+            imu_ang_vel_rad_s: [0.0; 3],
+            projected_gravity_body: [1.0, 0.0, 0.0],
             fault_flags: 0,
         };
         let landed_fallen = Some(FallStatus {
@@ -1006,10 +1006,10 @@ mod tests {
         let mut pol = ZeroPolicyEvaluator;
         let dt = Duration::from_millis(20);
         let tilted = SensorFrame {
-            positions: FLAT_PALM_Q,
-            velocities: [0.0; NUM_JOINTS],
-            gyro: [0.0; 3],
-            projected_gravity: [1.0, 0.0, 0.0],
+            joint_positions_rad: FLAT_PALM_Q,
+            joint_velocities_rad_s: [0.0; NUM_JOINTS],
+            imu_ang_vel_rad_s: [0.0; 3],
+            projected_gravity_body: [1.0, 0.0, 0.0],
             fault_flags: 0,
         };
         let landed_fallen = Some(FallStatus {
@@ -1032,7 +1032,7 @@ mod tests {
 
         // Upright pose but excessive gyro (> 0.50 rad/s) must block handoff
         let mut spinning = upright_thing();
-        spinning.gyro = [0.6, 0.0, 0.0];
+        spinning.imu_ang_vel_rad_s = [0.6, 0.0, 0.0];
         for _ in 0..40 {
             let _ = fsm.tick(dt, &spinning, CmdVel::default(), None, ok_fall(), &mut pol);
         }
@@ -1040,7 +1040,7 @@ mod tests {
 
         // Upright pose but excessive joint velocity (> 0.35 rad/s) must block handoff
         let mut jittering = upright_thing();
-        jittering.velocities = [0.5; NUM_JOINTS];
+        jittering.joint_velocities_rad_s = [0.5; NUM_JOINTS];
         for _ in 0..40 {
             let _ = fsm.tick(dt, &jittering, CmdVel::default(), None, ok_fall(), &mut pol);
         }

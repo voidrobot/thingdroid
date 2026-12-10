@@ -287,10 +287,10 @@ fn run_control_loop(mut ctx: ControlLoopContext) {
 
         // 2. Publish 50 Hz sensors (with active gait) so `thingdroid-falld` stays synchronized.
         let s_msg = SensorTelemetry {
-            positions: sensors.positions,
-            velocities: sensors.velocities,
-            gyro: sensors.gyro,
-            projected_gravity: sensors.projected_gravity,
+            joint_positions_rad: sensors.joint_positions_rad,
+            joint_velocities_rad_s: sensors.joint_velocities_rad_s,
+            imu_ang_vel_rad_s: sensors.imu_ang_vel_rad_s,
+            projected_gravity_body: sensors.projected_gravity_body,
             gait: fsm.gait(),
             seq,
         };

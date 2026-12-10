@@ -83,32 +83,32 @@ impl RobotHal for SimHal {
     }
 
     fn step(&mut self, cmd: &ActuatorCmd) -> Result<SensorFrame, HalError> {
-        self.last_kp = cmd.kp;
+        self.last_kp = cmd.position_p_gain;
         self.last_max_current_a = cmd.max_current_a;
         let req = HalStepReq {
-            targets: cmd.targets,
-            kp: cmd.kp,
+            target_positions_rad: cmd.target_positions_rad,
+            position_p_gain: cmd.position_p_gain,
             max_current_a: cmd.max_current_a,
             torque_enabled: cmd.torque_enabled,
         };
         let resp: HalStepResp = self.query_json(KEY_HAL_STEP, &req)?;
-        self.last_positions = resp.positions;
+        self.last_positions = resp.joint_positions_rad;
         if resp.fault_flags != 0 {
             return Err(HalError::HardwareFault(resp.fault_flags));
         }
         Ok(SensorFrame {
-            positions: resp.positions,
-            velocities: resp.velocities,
-            gyro: resp.gyro,
-            projected_gravity: resp.projected_gravity,
+            joint_positions_rad: resp.joint_positions_rad,
+            joint_velocities_rad_s: resp.joint_velocities_rad_s,
+            imu_ang_vel_rad_s: resp.imu_ang_vel_rad_s,
+            projected_gravity_body: resp.projected_gravity_body,
             fault_flags: resp.fault_flags,
         })
     }
 
     fn set_torque(&mut self, enabled: bool) -> Result<(), HalError> {
         let cmd = ActuatorCmd {
-            targets: self.last_positions,
-            kp: self.last_kp,
+            target_positions_rad: self.last_positions,
+            position_p_gain: self.last_kp,
             max_current_a: self.last_max_current_a,
             torque_enabled: enabled,
         };

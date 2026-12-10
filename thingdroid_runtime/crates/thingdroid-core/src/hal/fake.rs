@@ -63,7 +63,7 @@ impl RobotHal for FakeHal {
         if cmd.torque_enabled {
             for i in 0..NUM_JOINTS {
                 let prev = self.positions[i];
-                let next = prev + 0.5 * (cmd.targets[i] - prev);
+                let next = prev + 0.5 * (cmd.target_positions_rad[i] - prev);
                 self.velocities[i] = (next - prev) / 0.02;
                 self.positions[i] = next;
             }
@@ -71,10 +71,10 @@ impl RobotHal for FakeHal {
             self.velocities = [0.0; NUM_JOINTS];
         }
         Ok(SensorFrame {
-            positions: self.positions,
-            velocities: self.velocities,
-            gyro: self.gyro,
-            projected_gravity: self.projected_gravity,
+            joint_positions_rad: self.positions,
+            joint_velocities_rad_s: self.velocities,
+            imu_ang_vel_rad_s: self.gyro,
+            projected_gravity_body: self.projected_gravity,
             fault_flags: self.fault_flags,
         })
     }

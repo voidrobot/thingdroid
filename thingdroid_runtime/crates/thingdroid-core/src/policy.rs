@@ -129,20 +129,20 @@ fn fill_proprio_prefix(
 ) {
     let default_q = default_joint_pos(gait);
     // [0..3] base_ang_vel
-    buf[0] = sensors.gyro[0] as f32;
-    buf[1] = sensors.gyro[1] as f32;
-    buf[2] = sensors.gyro[2] as f32;
+    buf[0] = sensors.imu_ang_vel_rad_s[0] as f32;
+    buf[1] = sensors.imu_ang_vel_rad_s[1] as f32;
+    buf[2] = sensors.imu_ang_vel_rad_s[2] as f32;
     // [3..6] projected_gravity
-    buf[3] = sensors.projected_gravity[0] as f32;
-    buf[4] = sensors.projected_gravity[1] as f32;
-    buf[5] = sensors.projected_gravity[2] as f32;
+    buf[3] = sensors.projected_gravity_body[0] as f32;
+    buf[4] = sensors.projected_gravity_body[1] as f32;
+    buf[5] = sensors.projected_gravity_body[2] as f32;
     // [6..26] joint_pos_rel
     for i in 0..NUM_JOINTS {
-        buf[6 + i] = (sensors.positions[i] - default_q[i]) as f32;
+        buf[6 + i] = (sensors.joint_positions_rad[i] - default_q[i]) as f32;
     }
     // [26..46] joint_vel_rel
     for i in 0..NUM_JOINTS {
-        buf[26 + i] = sensors.velocities[i] as f32;
+        buf[26 + i] = sensors.joint_velocities_rad_s[i] as f32;
     }
     // [46..66] last_action
     for i in 0..NUM_JOINTS {
@@ -331,10 +331,10 @@ mod tests {
     #[test]
     fn observation_packing_standing_gate_and_joint_clamping() {
         let sensors = SensorFrame {
-            positions: FLAT_PALM_Q,
-            velocities: [0.25; NUM_JOINTS],
-            gyro: [0.1, -0.2, 0.3],
-            projected_gravity: target_projected_gravity(GaitMode::Spider),
+            joint_positions_rad: FLAT_PALM_Q,
+            joint_velocities_rad_s: [0.25; NUM_JOINTS],
+            imu_ang_vel_rad_s: [0.1, -0.2, 0.3],
+            projected_gravity_body: target_projected_gravity(GaitMode::Spider),
             fault_flags: 0,
         };
         let last_act = [0.5; NUM_JOINTS];
@@ -396,10 +396,10 @@ mod tests {
 
         for gait in GaitMode::ALL {
             let s = SensorFrame {
-                positions: FLAT_PALM_Q,
-                velocities: [0.0; NUM_JOINTS],
-                gyro: [0.0; 3],
-                projected_gravity: target_projected_gravity(gait),
+                joint_positions_rad: FLAT_PALM_Q,
+                joint_velocities_rad_s: [0.0; NUM_JOINTS],
+                imu_ang_vel_rad_s: [0.0; 3],
+                projected_gravity_body: target_projected_gravity(gait),
                 fault_flags: 0,
             };
             let cmd = CmdVel {

@@ -219,10 +219,10 @@ class MuJoCoSimNode:
                 gyro = self.data.qvel[3:6].copy()
 
         return {
-            "positions": positions.tolist(),
-            "velocities": lagged_velocities.tolist(),
-            "gyro": gyro.tolist(),
-            "projected_gravity": projected_gravity.tolist(),
+            "joint_positions_rad": positions.tolist(),
+            "joint_velocities_rad_s": lagged_velocities.tolist(),
+            "imu_ang_vel_rad_s": gyro.tolist(),
+            "projected_gravity_body": projected_gravity.tolist(),
             "fault_flags": 0,
         }
 
@@ -267,8 +267,8 @@ def main() -> None:
         try:
             req = json.loads(bytes(query.payload).decode("utf-8"))
             resp = sim.step(
-                req["targets"],
-                int(req.get("kp", 600)),
+                req["target_positions_rad"],
+                int(req.get("position_p_gain", 600)),
                 float(req.get("max_current_a", 0.80)),
                 bool(req.get("torque_enabled", False)),
             )
