@@ -34,7 +34,8 @@ pub struct PolicyPaths {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RuntimeConfig {
-    pub zenoh_endpoint: String,
+    #[serde(default)]
+    pub zenoh_socket: Option<String>,
     pub default_locomotion_mode: LocomotionMode,
     pub auto_recover: bool,
     pub control_hz: u32,

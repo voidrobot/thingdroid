@@ -4,11 +4,17 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "thingdroid-ipcd"
+path = "src/bin/thingdroid-ipcd.rs"
+
 [dependencies]
+clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thingdroid-core = { path = "../thingdroid-core" }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
 zenoh.workspace = true

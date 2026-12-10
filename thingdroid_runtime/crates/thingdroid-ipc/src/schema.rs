@@ -1,9 +1,22 @@
-//! Canonical Zenoh key expressions and JSON message payloads (SSOT).
+//! Canonical Zenoh key expressions, `Topic`/`Procedure` traits, and JSON payloads (SSOT).
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thingdroid_core::{LocomotionMode, NUM_JOINTS, StateName};
 
 pub const HAL_PROTOCOL_VERSION: u32 = 1;
+
+/// Single Pub/Sub topic SSOT contract.
+pub trait Topic: Serialize + DeserializeOwned + Send + Sync + 'static {
+    const KEY: &'static str;
+}
+
+/// Single Queryable RPC procedure SSOT contract.
+pub trait Procedure: Send + Sync + 'static {
+    const KEY: &'static str;
+    type Params: Serialize + DeserializeOwned + Send + Sync + 'static;
+    type Response: Serialize + DeserializeOwned + Send + Sync + 'static;
+}
 
 // Zenoh key expressions
 pub const KEY_CMD_VEL: &str = "td/cmd/vel";
@@ -131,6 +144,48 @@ pub struct HalStepResp {
 pub enum SimDisturbCmd {
     KnockOver { roll_deg: f64, pitch_deg: f64 },
     ResetFlatPalm,
+}
+
+impl Topic for CmdVel {
+    const KEY: &'static str = KEY_CMD_VEL;
+}
+
+impl Topic for ModeCommand {
+    const KEY: &'static str = KEY_CMD_MODE;
+}
+
+impl Topic for SensorTelemetry {
+    const KEY: &'static str = KEY_SENSORS;
+}
+
+impl Topic for FallStatus {
+    const KEY: &'static str = KEY_SAFETY_FALL;
+}
+
+impl Topic for RobotTelemetry {
+    const KEY: &'static str = KEY_STATE;
+}
+
+impl Topic for SimDisturbCmd {
+    const KEY: &'static str = KEY_SIM_DISTURB;
+}
+
+/// HAL handshake RPC procedure (`SimHal` -> `mujoco_sim_node.py`).
+pub struct HalHello;
+
+impl Procedure for HalHello {
+    const KEY: &'static str = KEY_HAL_HELLO;
+    type Params = HalHelloReq;
+    type Response = HalHelloResp;
+}
+
+/// 50 Hz HAL step RPC procedure (`SimHal` -> `mujoco_sim_node.py`).
+pub struct HalStep;
+
+impl Procedure for HalStep {
+    const KEY: &'static str = KEY_HAL_STEP;
+    type Params = HalStepReq;
+    type Response = HalStepResp;
 }
 
 #[cfg(test)]

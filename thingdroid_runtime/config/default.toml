@@ -1,6 +1,7 @@
 # ThingDroid Runtime configuration (Stage 1 checkpoints, Thing default locomotion mode)
+# Optional UDS socket override (defaults to $THINGDROID_ZENOH_SOCKET -> $XDG_RUNTIME_DIR/thingdroid/zenoh.sock -> /tmp/thingdroid/zenoh.sock)
+# zenoh_socket = "/tmp/thingdroid/zenoh.sock"
 
-zenoh_endpoint = "tcp/127.0.0.1:7447"
 default_locomotion_mode = "thing"
 auto_recover = true
 control_hz = 50

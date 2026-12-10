@@ -7,15 +7,13 @@ ThingDroid(Allegro Hand V6 Force 오른손, 20 DOF)를 구동하는 Rust 기반 
 ## 1. 노드 구조
 
 ```text
-thingdroid-teleop (Xbox gilrs / Keyboard crossterm)
-   │ td/cmd/vel, td/cmd/mode
-   ▼
-thingdroid-robotd (50 Hz FSM + ONNX ort + Embedded Zenoh Hub)
-   ├── td/sensors (50 Hz), td/state (20 Hz) ──► thingdroid-falld (독립 전복·착지 감지)
-   │                                                 │ td/safety/fall (0.5s Fail-Safe 워치독)
-   │                                                 ▼
-   └── RobotHal ──► SimHal (td/hal/step RPC) ──► sim/mujoco_sim_node.py (MuJoCo + OpMode 5)
-                └── RealHandHal (ah_v6_core UDP 300 Hz 플레이스홀더)
+thingdroid-ipcd (독립 Zenoh UDS + Shared Memory 라우터 데몬)
+   ▲
+   ├── thingdroid-teleop (Xbox gilrs / Keyboard crossterm) ──► td/cmd/vel, td/cmd/mode
+   ├── thingdroid-falld  (독립 전복·착지 감지) ◄── td/sensors (50 Hz) / ──► td/safety/fall (0.5s 워치독)
+   └── thingdroid-robotd (50 Hz FSM + ONNX ort)
+          └── RobotHal ──► SimHal (HalHello/HalStep RPC) ──► sim/mujoco_sim_node.py (MuJoCo + OpMode 5)
+                       └── RealHandHal (ah_v6_core UDP 300 Hz 플레이스홀더)
 ```
 
 - **초기 자세 및 기본 보행 모드**: 부팅 시 `IdleLimp` 상태로 **모든 손가락을 펼치고(`q = 0`) 손바닥을 바닥에 수평 밀착**한 상태에서 시작하며, 기본 보행 모드는 `Thing`다 (보행 4종 + 복구 4종 = 총 8개 ONNX 정책 사전 로드).
@@ -36,10 +34,13 @@ cargo build --manifest-path thingdroid/thingdroid_runtime/Cargo.toml --workspace
 
 ---
 
-## 3. 시뮬레이션 모드 실행 (3개 터미널)
+## 3. 시뮬레이션 모드 실행
 
 ```bash
-# 터미널 1: 제어 노드 (50 Hz + Embedded Zenoh Hub)
+# 터미널 0: 독립 Zenoh UDS + Shared Memory 라우터 데몬
+thingdroid/thingdroid_runtime/target/debug/thingdroid-ipcd
+
+# 터미널 1: 제어 노드 (50 Hz FSM + ONNX)
 thingdroid/thingdroid_runtime/target/debug/thingdroid-robotd \
   --backend sim --config thingdroid/thingdroid_runtime/config/default.toml
 

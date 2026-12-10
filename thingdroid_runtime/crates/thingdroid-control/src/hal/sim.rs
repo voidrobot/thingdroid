@@ -1,21 +1,17 @@
-//! MuJoCo simulator HAL backend speaking Zenoh RPC (`td/hal/hello`, `td/hal/step`).
+//! MuJoCo simulator HAL backend speaking strongly-typed Zenoh RPC (`HalHello`, `HalStep`).
 
 use std::time::Duration;
 
 use thingdroid_core::NUM_JOINTS;
 use thingdroid_core::hal::{ActuatorCmd, HalError, RobotHal, SensorFrame};
-use thingdroid_ipc::{
-    HAL_PROTOCOL_VERSION, HalHelloReq, HalHelloResp, HalStepReq, HalStepResp, KEY_HAL_HELLO,
-    KEY_HAL_STEP,
-};
+use thingdroid_ipc::{HAL_PROTOCOL_VERSION, HalHello, HalHelloReq, HalStep, HalStepReq, RpcClient};
 use tokio::runtime::Handle;
 use zenoh::Session;
-use zenoh::query::ConsolidationMode;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct SimHal {
-    session: Session,
+    rpc: RpcClient,
     rt: Handle,
     last_positions: [f64; NUM_JOINTS],
     last_kp: u16,
@@ -25,44 +21,12 @@ pub struct SimHal {
 impl SimHal {
     pub fn new(session: Session, rt: Handle) -> Self {
         Self {
-            session,
+            rpc: RpcClient::new(session),
             rt,
             last_positions: [0.0; NUM_JOINTS],
             last_kp: 600,
             last_max_current_a: 0.80,
         }
-    }
-
-    fn query_json<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
-        &self,
-        key: &str,
-        req: &Req,
-    ) -> Result<Resp, HalError> {
-        let payload = serde_json::to_vec(req).map_err(|e| HalError::Comm(e.to_string()))?;
-        let key_owned = key.to_string();
-        let session = self.session.clone();
-        self.rt.block_on(async move {
-            let replies = session
-                .get(&key_owned)
-                .payload(payload)
-                .consolidation(ConsolidationMode::None)
-                .timeout(RPC_TIMEOUT)
-                .await
-                .map_err(|e| HalError::Comm(format!("zenoh get {key_owned}: {e}")))?;
-
-            let reply = replies
-                .recv_async()
-                .await
-                .map_err(|e| HalError::Comm(format!("no reply on {key_owned}: {e}")))?;
-
-            let sample = reply
-                .result()
-                .map_err(|e| HalError::Comm(format!("reply error on {key_owned}: {e:?}")))?;
-
-            let bytes = sample.payload().to_bytes();
-            serde_json::from_slice::<Resp>(&bytes)
-                .map_err(|e| HalError::Comm(format!("decode error on {key_owned}: {e}")))
-        })
     }
 }
 
@@ -72,7 +36,11 @@ impl RobotHal for SimHal {
             protocol: HAL_PROTOCOL_VERSION,
             joints: NUM_JOINTS,
         };
-        let resp: HalHelloResp = self.query_json(KEY_HAL_HELLO, &req)?;
+        let rpc = self.rpc.clone();
+        let resp = self
+            .rt
+            .block_on(async move { rpc.call_with_timeout::<HalHello>(&req, RPC_TIMEOUT).await })
+            .map_err(|e| HalError::Comm(e.to_string()))?;
         if resp.protocol != HAL_PROTOCOL_VERSION || resp.joints != NUM_JOINTS {
             return Err(HalError::ProtocolMismatch {
                 expected: format!("proto={HAL_PROTOCOL_VERSION}, joints={NUM_JOINTS}"),
@@ -91,7 +59,11 @@ impl RobotHal for SimHal {
             max_current_a: cmd.max_current_a,
             torque_enabled: cmd.torque_enabled,
         };
-        let resp: HalStepResp = self.query_json(KEY_HAL_STEP, &req)?;
+        let rpc = self.rpc.clone();
+        let resp = self
+            .rt
+            .block_on(async move { rpc.call_with_timeout::<HalStep>(&req, RPC_TIMEOUT).await })
+            .map_err(|e| HalError::Comm(e.to_string()))?;
         self.last_positions = resp.joint_positions_rad;
         if resp.fault_flags != 0 {
             return Err(HalError::HardwareFault(resp.fault_flags));

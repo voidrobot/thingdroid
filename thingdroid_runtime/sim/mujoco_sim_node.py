@@ -24,10 +24,10 @@ import numpy as np
 import zenoh
 
 from zenoh_common import (
-    DEFAULT_ENDPOINT,
     KEY_HAL_HELLO,
     KEY_HAL_STEP,
     KEY_SIM_DISTURB,
+    default_socket_path,
     open_zenoh_client,
 )
 
@@ -229,7 +229,7 @@ class MuJoCoSimNode:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="ThingDroid MuJoCo HAL simulator node.")
-    parser.add_argument("--zenoh-endpoint", default=DEFAULT_ENDPOINT)
+    parser.add_argument("--socket", default=default_socket_path())
     parser.add_argument("--headless", action="store_true", help="Disable MuJoCo GUI viewer.")
     parser.add_argument(
         "--scene-xml",
@@ -256,8 +256,8 @@ def main() -> None:
         flush=True,
     )
 
-    session = open_zenoh_client(args.zenoh_endpoint, "mujoco_sim_node")
-    print(f"[mujoco_sim_node] connected to zenoh hub {args.zenoh_endpoint}", flush=True)
+    session = open_zenoh_client(args.socket, "mujoco_sim_node")
+    print(f"[mujoco_sim_node] connected to thingdroid-ipcd at {args.socket}", flush=True)
 
     def _on_hello(query: zenoh.Query) -> None:
         resp = {"protocol": 1, "joints": 20}

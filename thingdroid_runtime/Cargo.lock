@@ -3114,12 +3114,14 @@ dependencies = [
 name = "thingdroid-ipc"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "serde",
  "serde_json",
  "thingdroid-core",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "zenoh",
 ]
 

@@ -14,8 +14,8 @@ use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use gilrs::{Axis, Button, EventType, Gilrs};
 use thingdroid_core::LocomotionMode;
 use thingdroid_ipc::{
-    CmdVel, DEFAULT_ZENOH_ENDPOINT, KEY_CMD_MODE, KEY_CMD_VEL, KEY_STATE, ModeCommand,
-    RobotTelemetry, open_client_session_with_retry,
+    CmdVel, CmdVelPublisher, ENV_ZENOH_SOCKET, ModeCommand, ModeCommandPublisher,
+    RobotTelemetrySubscriber, default_socket_path, open_session_with_retry,
 };
 use tracing::{info, warn};
 
@@ -41,8 +41,8 @@ enum ActiveInput {
     about = "Auto-selecting Xbox / Keyboard teleop node for ThingDroid"
 )]
 struct Args {
-    #[arg(long, default_value = DEFAULT_ZENOH_ENDPOINT)]
-    zenoh_endpoint: String,
+    #[arg(short, long, env = ENV_ZENOH_SOCKET)]
+    socket: Option<String>,
 }
 
 /// `io::Write` wrapper converting bare `\n` into `\r\n` so `tracing` logs stay
@@ -120,41 +120,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .init();
 
     let args = Args::parse();
-    info!(endpoint = %args.zenoh_endpoint, "starting thingdroid-teleop (auto Xbox/Keyboard)");
+    let socket = args
+        .socket
+        .unwrap_or_else(|| default_socket_path().to_string_lossy().into_owned());
+    info!(socket = %socket, "starting thingdroid-teleop (auto Xbox/Keyboard)");
 
-    let session =
-        open_client_session_with_retry(&args.zenoh_endpoint, Duration::from_millis(300)).await;
-    let vel_pub = session.declare_publisher(KEY_CMD_VEL).await?;
-    let mode_pub = session.declare_publisher(KEY_CMD_MODE).await?;
+    let session = open_session_with_retry(&socket, Duration::from_millis(300)).await;
+    let vel_pub = CmdVelPublisher::new(&session).await?;
+    let mode_pub = ModeCommandPublisher::new(&session).await?;
     let shutdown = Arc::new(AtomicBool::new(false));
 
     // Print robot telemetry updates periodically.
     {
-        let sub = session.declare_subscriber(KEY_STATE).await?;
+        let sub = RobotTelemetrySubscriber::new(&session).await?;
         let stop = shutdown.clone();
         tokio::spawn(async move {
             let mut count: u64 = 0;
             while !stop.load(Ordering::Relaxed) {
-                match sub.recv_async().await {
-                    Ok(sample) => {
+                match sub.recv().await {
+                    Ok(tel) => {
                         count += 1;
-                        match serde_json::from_slice::<RobotTelemetry>(&sample.payload().to_bytes())
-                        {
-                            Ok(tel) => {
-                                if count.is_multiple_of(20) {
-                                    info!(
-                                        state = ?tel.state,
-                                        locomotion_mode = %tel.locomotion_mode.as_str(),
-                                        fault = ?tel.fault,
-                                        loop_ms = format_args!("{:.2}", tel.loop_dt_ms),
-                                        "telemetry"
-                                    );
-                                }
-                            }
-                            Err(e) => warn!("failed to deserialize RobotTelemetry: {e}"),
+                        if count.is_multiple_of(20) {
+                            info!(
+                                state = ?tel.state,
+                                locomotion_mode = %tel.locomotion_mode.as_str(),
+                                fault = ?tel.fault,
+                                loop_ms = format_args!("{:.2}", tel.loop_dt_ms),
+                                "telemetry"
+                            );
                         }
                     }
-                    Err(_) => break,
+                    Err(e) => {
+                        warn!("failed to receive RobotTelemetry: {e}");
+                        break;
+                    }
                 }
             }
         });
@@ -225,18 +224,18 @@ fn log_active_input_help(active: ActiveInput) {
 }
 
 async fn publish_mode(
-    mode_pub: &zenoh::pubsub::Publisher<'_>,
+    mode_pub: &ModeCommandPublisher,
     cmd: ModeCommand,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     info!(?cmd, "sending mode command");
-    mode_pub.put(serde_json::to_vec(&cmd)?).await?;
+    mode_pub.publish(&cmd).await?;
     Ok(())
 }
 
 async fn handle_keyboard_key(
     code: KeyCode,
     cmd: &mut CmdVel,
-    mode_pub: &zenoh::pubsub::Publisher<'_>,
+    mode_pub: &ModeCommandPublisher,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match code {
         KeyCode::Char('w' | 'W') => cmd.vy = MAX_VY,
@@ -301,7 +300,7 @@ async fn handle_xbox_event(
     cmd: &mut CmdVel,
     lb: &mut bool,
     rb: &mut bool,
-    mode_pub: &zenoh::pubsub::Publisher<'_>,
+    mode_pub: &ModeCommandPublisher,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match event {
         EventType::Disconnected => {
@@ -387,8 +386,8 @@ async fn handle_xbox_event(
 }
 
 async fn run_auto_teleop(
-    vel_pub: &zenoh::pubsub::Publisher<'_>,
-    mode_pub: &zenoh::pubsub::Publisher<'_>,
+    vel_pub: &CmdVelPublisher,
+    mode_pub: &ModeCommandPublisher,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut gilrs = match Gilrs::new() {
         Ok(g) => Some(g),
@@ -463,7 +462,7 @@ async fn run_auto_teleop(
 
         seq = seq.wrapping_add(1);
         cmd.seq = seq;
-        vel_pub.put(serde_json::to_vec(&cmd)?).await?;
+        vel_pub.publish(&cmd).await?;
 
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,

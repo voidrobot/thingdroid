@@ -87,14 +87,17 @@ def main() -> None:
 
     ws = Path(__file__).resolve().parents[3]
     rt_bin = ws / "thingdroid/thingdroid_runtime/target/debug"
+    ipcd_bin = rt_bin / "thingdroid-ipcd"
     robotd_bin = rt_bin / "thingdroid-robotd"
     falld_bin = rt_bin / "thingdroid-falld"
     sim_script = ws / "thingdroid/thingdroid_runtime/sim/mujoco_sim_node.py"
     cfg_path = ws / "thingdroid/thingdroid_runtime/config/default.toml"
+    socket_path = f"/tmp/thingdroid_e2e_{os.getpid()}.sock"
 
     env = os.environ.copy()
     env.setdefault("RUST_LOG", "info")
 
+    ipcd: ManagedProcess | None = None
     robotd: ManagedProcess | None = None
     sim_proc: ManagedProcess | None = None
     falld: ManagedProcess | None = None
@@ -106,7 +109,13 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _handle_sigterm)
 
     try:
-        print("[E2E] 1/10 Launching thingdroid-robotd, mujoco_sim_node, and thingdroid-falld...", flush=True)
+        print(
+            "[E2E] 1/10 Launching thingdroid-ipcd (UDS+SHM), thingdroid-robotd, mujoco_sim_node, and thingdroid-falld...",
+            flush=True,
+        )
+        ipcd = ManagedProcess("ipcd", [str(ipcd_bin), "--socket", socket_path], env)
+        time.sleep(0.4)
+
         robotd = ManagedProcess(
             "robotd",
             [
@@ -115,12 +124,12 @@ def main() -> None:
                 "sim",
                 "--config",
                 str(cfg_path),
-                "--zenoh-endpoint",
-                ENDPOINT,
+                "--socket",
+                socket_path,
             ],
             env,
         )
-        time.sleep(0.5)
+        time.sleep(0.3)
 
         sim_cmd = [
             "uv",
@@ -131,15 +140,15 @@ def main() -> None:
             "eclipse-zenoh",
             "python",
             str(sim_script),
-            "--zenoh-endpoint",
-            ENDPOINT,
+            "--socket",
+            socket_path,
         ]
         if args.headless:
             sim_cmd.append("--headless")
         sim_proc = ManagedProcess("mujoco_sim_node", sim_cmd, env)
-        falld = ManagedProcess("falld", [str(falld_bin), "--zenoh-endpoint", ENDPOINT], env)
+        falld = ManagedProcess("falld", [str(falld_bin), "--socket", socket_path], env)
 
-        session = open_zenoh_client(ENDPOINT, "e2e", max_attempts=30)
+        session = open_zenoh_client(socket_path, "e2e", max_attempts=30)
 
         latest_state: dict = {}
         state_history: list[tuple[str, str]] = []
@@ -171,7 +180,8 @@ def main() -> None:
                 return dict(latest_state)
 
         def check_children(expect_falld: bool = True) -> None:
-            assert robotd is not None and sim_proc is not None
+            assert ipcd is not None and robotd is not None and sim_proc is not None
+            ipcd.assert_alive()
             robotd.assert_alive()
             sim_proc.assert_alive()
             if expect_falld and falld is not None:
@@ -349,7 +359,7 @@ def main() -> None:
             expect_falld=False,
         )
         restart_t = time.monotonic()
-        falld = ManagedProcess("falld", [str(falld_bin), "--zenoh-endpoint", ENDPOINT], env)
+        falld = ManagedProcess("falld", [str(falld_bin), "--socket", socket_path], env)
         wait_falld_ready(restart_t)
         send_mode({"type": "reset_fault"})
         wait_for(lambda s: s.get("state") == "idle_limp", timeout_s=3.0, label="Scenario 9b: falld restarted + ResetFault -> IdleLimp")
@@ -380,6 +390,11 @@ def main() -> None:
             sim_proc.kill()
         if robotd is not None:
             robotd.kill()
+        if ipcd is not None:
+            ipcd.kill()
+        for path in (socket_path, f"{socket_path}.lock"):
+            if os.path.exists(path):
+                os.remove(path)
 
 
 if __name__ == "__main__":

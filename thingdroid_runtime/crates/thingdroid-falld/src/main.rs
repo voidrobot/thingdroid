@@ -9,8 +9,8 @@ use clap::Parser;
 use thingdroid_core::LocomotionMode;
 use thingdroid_core::stance::gravity_cos_sim;
 use thingdroid_ipc::{
-    DEFAULT_ZENOH_ENDPOINT, FallStatus, KEY_SAFETY_FALL, KEY_SENSORS, SensorTelemetry,
-    open_client_session_with_retry,
+    ENV_ZENOH_SOCKET, FallStatus, FallStatusPublisher, SensorTelemetrySubscriber,
+    default_socket_path, open_session_with_retry,
 };
 use tracing::{info, warn};
 
@@ -24,8 +24,8 @@ const NOMINAL_DT_S: f64 = 0.020;
     about = "Independent fall and landing detector node"
 )]
 struct Args {
-    #[arg(long, default_value = DEFAULT_ZENOH_ENDPOINT)]
-    zenoh_endpoint: String,
+    #[arg(short, long, env = ENV_ZENOH_SOCKET)]
+    socket: Option<String>,
     #[arg(long, default_value_t = 0.55)]
     tilt_cos_threshold: f64,
     #[arg(long, default_value_t = 150)]
@@ -111,12 +111,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .init();
 
     let args = Args::parse();
-    info!(endpoint = %args.zenoh_endpoint, "starting thingdroid-falld");
+    let socket = args
+        .socket
+        .unwrap_or_else(|| default_socket_path().to_string_lossy().into_owned());
+    info!(socket = %socket, "starting thingdroid-falld");
 
-    let session =
-        open_client_session_with_retry(&args.zenoh_endpoint, Duration::from_millis(300)).await;
-    let sensor_sub = session.declare_subscriber(KEY_SENSORS).await?;
-    let fall_pub = session.declare_publisher(KEY_SAFETY_FALL).await?;
+    let session = open_session_with_retry(&socket, Duration::from_millis(300)).await;
+    let sensor_sub = SensorTelemetrySubscriber::new(&session).await?;
+    let fall_pub = FallStatusPublisher::new(&session).await?;
     let mut detector = FallDetector::new(FallDetectorConfig {
         tilt_cos_threshold: args.tilt_cos_threshold,
         fall_debounce_s: args.fall_debounce_ms as f64 / 1000.0,
@@ -133,12 +135,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 info!("Ctrl-C received; shutting down thingdroid-falld");
                 break;
             }
-            res = sensor_sub.recv_async() => {
-                let Ok(sample) = res else { break };
-                let sensors = match serde_json::from_slice::<SensorTelemetry>(&sample.payload().to_bytes()) {
+            res = sensor_sub.recv() => {
+                let sensors = match res {
                     Ok(s) => s,
                     Err(e) => {
-                        warn!("failed to deserialize SensorTelemetry: {e}");
+                        warn!("failed to receive SensorTelemetry: {e}");
                         continue;
                     }
                 };
@@ -165,13 +166,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     );
                     last_fallen = status.fallen;
                 }
-                match serde_json::to_vec(&status) {
-                    Ok(bytes) => {
-                        if let Err(e) = fall_pub.put(bytes).await {
-                            warn!("failed to publish FallStatus: {e}");
-                        }
-                    }
-                    Err(e) => warn!("failed to serialize FallStatus: {e}"),
+                if let Err(e) = fall_pub.publish(&status).await {
+                    warn!("failed to publish FallStatus: {e}");
                 }
             }
         }
