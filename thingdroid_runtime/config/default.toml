@@ -8,8 +8,12 @@ control_hz = 50
 
 # OpMode 5 (P-only: Ki=0, Kd=0, fixed Kp and current limit)
 # Capped at 0.40 A/joint (max 8.0 A @ 11.1 V across 20 joints) for 120 W (24 V, 5 A) PSU safety.
-kp = 250
+# kp = 110 is the empirically verified zero-oscillation sweet spot for Recovering (action_scale=1.5).
+# walking_kp = 180 provides stiffer single-leg stance support in Walking (action_scale=0.5).
+kp = 110
+walking_kp = 145
 max_current_a = 0.40
+walking_max_current_a = 0.80
 
 # Safety watchdogs (seconds)
 cmd_vel_timeout_s = 0.50

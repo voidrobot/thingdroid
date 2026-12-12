@@ -209,10 +209,28 @@ pub fn clamp_current_ma(max_current_a: f64, torque_enabled: bool) -> i16 {
         .clamp(0.0, MAX_SAFE_CURRENT_MA) as i16
 }
 
+/// Bitmask of critical motor hardware protection errors in `JointStatusBitmask`:
+/// bit 0 (overload), bit 1 (electrical_shock), bit 2 (overheat), bit 3 (input_voltage).
+pub const JOINT_STATUS_CRITICAL_MASK: u16 = 0x000F;
+/// Bitmask of per-finger UART communication error flags in `JointStatusBitmask` (bits 4..8).
+pub const JOINT_STATUS_COMM_ERR_MASK: u16 = 0x01F0;
+/// Number of consecutive pure UART comm-error samples before latching a hard `HardwareFault`.
+pub const UART_COMM_DEBOUNCE_TICKS: u8 = 3;
+
 /// Pack 16-bit firmware `fault_flags` (upper) and 14-bit `joint_status` error mask (lower).
 #[inline]
 pub const fn pack_hardware_fault(fault_flags: u16, joint_status_raw: u16) -> u32 {
     ((fault_flags as u32) << 16) | ((joint_status_raw & 0x3FFF) as u32)
+}
+
+/// Returns `true` when the hardware status contains ONLY per-finger UART communication
+/// error flags (bits 4..8, plus finger-presence bits 9..13) with zero critical motor
+/// protection errors (bits 0..3) and zero firmware `fault_flags`.
+#[inline]
+pub const fn is_transient_uart_comm_only(fault_flags: u16, joint_status_raw: u16) -> bool {
+    fault_flags == 0
+        && (joint_status_raw & JOINT_STATUS_CRITICAL_MASK) == 0
+        && (joint_status_raw & JOINT_STATUS_COMM_ERR_MASK) != 0
 }
 
 /// Parse `ip -o -4 addr show up scope global` output into unique `/24` IPv4 prefixes,
@@ -370,6 +388,8 @@ pub struct RealHandHal {
     prev_velocities_rad_s: [f64; NUM_JOINTS],
     #[cfg(has_ah_v6_core)]
     last_rtt_us: u32,
+    #[cfg(has_ah_v6_core)]
+    consecutive_comm_errors: u8,
 }
 
 impl RealHandHal {
@@ -408,6 +428,8 @@ impl RealHandHal {
             prev_velocities_rad_s: [0.0; NUM_JOINTS],
             #[cfg(has_ah_v6_core)]
             last_rtt_us: 0,
+            #[cfg(has_ah_v6_core)]
+            consecutive_comm_errors: 0,
         }
     }
 
@@ -498,16 +520,29 @@ impl RealHandHal {
     }
 
     #[cfg(has_ah_v6_core)]
-    fn check_feedback_health(&self, res: &FastStepResult) -> Result<(), HalError> {
+    fn check_feedback_health(&mut self, res: &FastStepResult) -> Result<(), HalError> {
         // Note: `res.finger_valid` is the fingertip tactile sensor validity mask
         // (`tactile.finger_valid_mask`), NOT motor bus health. Motor communication
         // and hardware errors are reported via `res.joint_status` (bits 0..13) and
         // `res.fault_flags`.
         let packed = pack_hardware_fault(res.fault_flags, res.joint_status.0);
-        if packed != 0 {
-            return Err(HalError::HardwareFault(packed));
+        if packed == 0 {
+            self.consecutive_comm_errors = 0;
+            return Ok(());
         }
-        Ok(())
+        if is_transient_uart_comm_only(res.fault_flags, res.joint_status.0) {
+            self.consecutive_comm_errors = self.consecutive_comm_errors.saturating_add(1);
+            if self.consecutive_comm_errors < UART_COMM_DEBOUNCE_TICKS {
+                tracing::warn!(
+                    packed = format_args!("0x{packed:08x}"),
+                    count = self.consecutive_comm_errors,
+                    threshold = UART_COMM_DEBOUNCE_TICKS,
+                    "transient per-finger UART comm error debounced"
+                );
+                return Ok(());
+            }
+        }
+        Err(HalError::HardwareFault(packed))
     }
 
     #[cfg(has_ah_v6_core)]
@@ -705,6 +740,7 @@ impl RobotHal for RealHandHal {
 
         self.applied_kp = kp;
         self.last_rtt_us = init.rtt_us;
+        self.consecutive_comm_errors = 0;
         self.prev_sample_positions_rad = self.apply_joint_forward(init.positions_rad);
         self.prev_sample_at = Some(Instant::now());
         self.prev_velocities_rad_s = [0.0; NUM_JOINTS];
@@ -852,6 +888,17 @@ mod tests {
     fn current_clamping_and_fault_packing_invariants() {
         assert_eq!(clamp_current_ma(0.80, false), 0);
         assert_eq!(clamp_current_ma(0.80, true), 800);
+
+        // Pure per-finger UART comm glitches (bits 4..8 + presence bits 9..13) are transient
+        assert!(is_transient_uart_comm_only(0, 0x0420)); // index comm
+        assert!(is_transient_uart_comm_only(0, 0x1080)); // ring comm
+        assert!(is_transient_uart_comm_only(0, 0x2100)); // pinky comm
+        // Critical motor errors (bits 0..3) and firmware fault_flags must NEVER be debounced
+        assert!(!is_transient_uart_comm_only(0, 0x1001)); // ring overload
+        assert!(!is_transient_uart_comm_only(0, 0x2001)); // pinky overload
+        assert!(!is_transient_uart_comm_only(0, 0x0421)); // index comm + overload
+        assert!(!is_transient_uart_comm_only(0x0100, 0x0000)); // IMU fault_flags
+        assert!(!is_transient_uart_comm_only(0, 0x0000)); // clean
         assert_eq!(clamp_current_ma(1.50, true), 1000);
         assert_eq!(clamp_current_ma(-0.5, true), 0);
         assert_eq!(clamp_current_ma(f64::NAN, true), 0);

@@ -33,8 +33,11 @@ XC330_PARAMS_DIR = Path(__file__).resolve().parent / "params"
 # using XL330 m6 gearbox friction structure until Stage 2 Rhoban BAM pendulum SysID (`xc330_t288_t.json`).
 XC330_PROVISIONAL_JSON = XC330_PARAMS_DIR / "xc330_provisional.json"
 
+# XC330-T288-T Control Table Address 84 formula is K_PP = P_gain / 128 (confirmed by
+# ROBOTIS e-Manual and offline CSV SysID against real_standing_dump.csv, unlike XL330's 256).
+XC330_KP_DIVISOR = 128
 XC330_DEFAULT_ERROR_GAIN = (XL330_ENCODER_COUNTS_PER_REV / (2.0 * np.pi)) / (
-    XL330_KP_DIVISOR * XL330_PWM_LIMIT
+    XC330_KP_DIVISOR * XL330_PWM_LIMIT
 )
 
 
@@ -57,6 +60,7 @@ class XC330T288Actuator(XL330Actuator):
         self.kp = 400.0
         self.error_gain = XC330_DEFAULT_ERROR_GAIN
         self.max_pwm = 1.0
+        self.current_limit: Any = None
 
     def initialize(self) -> None:
         super().initialize()
@@ -74,7 +78,8 @@ class XC330T288Actuator(XL330Actuator):
         kt = self.model.kt.value
         R = self.model.R.value
         back_emf = kt * dq
-        i_drop = R * self.model.current_limit.value
+        i_lim = self.current_limit if self.current_limit is not None else self.model.current_limit.value
+        i_drop = R * i_lim
         duty_cycle = self.backend.clamp(
             duty_cycle,
             (back_emf - i_drop) / self.vin,
@@ -107,6 +112,9 @@ class XC330BamActuator(BamActuator):
         register_xc330_actuator()
         self.friction_scale: torch.Tensor | None = None
         self.default_friction_scale: torch.Tensor | None = None
+        self.current_limit_scale: torch.Tensor | None = None
+        self.default_current_limit_scale: torch.Tensor | None = None
+        self._base_current_limit: float = 0.80
         super().__init__(cfg, entity, target_ids, target_names)
         if cfg.max_current is not None:
             if not hasattr(self._bam_model, "current_limit"):
@@ -115,6 +123,7 @@ class XC330BamActuator(BamActuator):
                     f"parameter; cannot apply max_current={cfg.max_current}."
                 )
             self._bam_model.current_limit.value = float(cfg.max_current)
+        self._base_current_limit = float(self._bam_model.current_limit.value)
         if cfg.error_gain is not None:
             self._bam_model.actuator.error_gain = float(cfg.error_gain)
 
@@ -132,8 +141,16 @@ class XC330BamActuator(BamActuator):
 
     def initialize(self, mj_model: Any, model: Any, data: Any, device: str) -> None:
         super().initialize(mj_model, model, data, device)
-        self.friction_scale = torch.ones_like(self.kp_scale)
+        num_joints = len(self._dof_ids)
+        self.friction_scale = torch.ones((self._num_envs, num_joints), dtype=torch.float32, device=device)
         self.default_friction_scale = self.friction_scale.clone()
+        self.current_limit_scale = torch.ones((self._num_envs, 1), dtype=torch.float32, device=device)
+        self.default_current_limit_scale = self.current_limit_scale.clone()
+
+    def compute(self, cmd: Any) -> torch.Tensor:
+        if self.current_limit_scale is not None:
+            self._bam_model.actuator.current_limit = self._base_current_limit * self.current_limit_scale
+        return super().compute(cmd)
 
     def _compute_friction_budget(
         self,
@@ -153,6 +170,16 @@ class XC330BamActuator(BamActuator):
         if self.friction_scale is None or self.default_friction_scale is None:
             return
         self.friction_scale[env_ids] = self.default_friction_scale[env_ids]
+
+    def set_current_limit_scale(self, env_ids: torch.Tensor, scale: torch.Tensor) -> None:
+        if self.current_limit_scale is None:
+            raise RuntimeError("XC330BamActuator.initialize() must be called before set_current_limit_scale().")
+        self.current_limit_scale[env_ids] = scale
+
+    def reset_current_limit_scale(self, env_ids: torch.Tensor) -> None:
+        if self.current_limit_scale is None or self.default_current_limit_scale is None:
+            return
+        self.current_limit_scale[env_ids] = self.default_current_limit_scale[env_ids]
 
 
 @dataclass(kw_only=True)

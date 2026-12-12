@@ -232,7 +232,7 @@ THING_STANCE_TIP_CENTER_XY: tuple[tuple[float, float], ...] = (
     (+0.0897, +0.0893),  # pinky_tip (front-right, dx=56 mm)
 )
 
-THING_GAIT_FREQ: float = 1.55
+THING_GAIT_FREQ: float = 1.00
 THING_WAVE_DUTY: float = 0.74
 # Brisk, exaggerated alternating front-4 cadence (index -> ring -> middle -> pinky),
 # followed by a clean airborne thumb swing on phi in [0.74, 1.00) while front-4 support.

@@ -42,7 +42,11 @@ from thingdroid_rl.robot import (
     ROOT_BODY_NAME,
 )
 from thingdroid_rl.tasks.common.curricula import ComRangeStage, com_range_curriculum
-from thingdroid_rl.tasks.common.events import randomize_bam_friction
+from thingdroid_rl.tasks.common.events import (
+    randomize_bam_current_limit,
+    randomize_bam_friction,
+    randomize_bam_gains,
+)
 from thingdroid_rl.tasks.common.observations import (
     base_ang_vel_imu_misaligned,
     foot_air_time_safe,
@@ -72,8 +76,11 @@ class DomainRandomizationCfg:
     com_init_range: float = 0.003
     com_fixed_range: float = 0.008
     foot_friction_range: tuple[float, float] = (0.7, 1.2)
-    bam_friction_scale_range: tuple[float, float] = (0.9, 1.1)
-    armature_scale_range: tuple[float, float] = (0.9, 1.1)
+    bam_friction_scale_range: tuple[float, float] = (0.05, 1.50)
+    armature_scale_range: tuple[float, float] = (0.30, 1.50)
+    bam_kp_scale_range: tuple[float, float] = (0.75, 1.30)
+    bam_kd_scale_range: tuple[float, float] = (0.25, 1.15)
+    bam_current_limit_scale_range: tuple[float, float] = (0.80, 1.25)
 
 
 def make_thingdroid_sensors() -> tuple[ContactSensorCfg | TerrainHeightSensorCfg, ...]:
@@ -298,6 +305,23 @@ def make_thingdroid_base_env_cfg(
             params={
                 "asset_cfg": SceneEntityCfg("robot"),
                 "scale_range": dr_cfg.bam_friction_scale_range,
+            },
+        )
+        events["randomize_bam_gains"] = EventTermCfg(
+            func=randomize_bam_gains,
+            mode="reset",
+            params={
+                "asset_cfg": SceneEntityCfg("robot"),
+                "kp_scale_range": dr_cfg.bam_kp_scale_range,
+                "kd_scale_range": dr_cfg.bam_kd_scale_range,
+            },
+        )
+        events["randomize_bam_current_limit"] = EventTermCfg(
+            func=randomize_bam_current_limit,
+            mode="reset",
+            params={
+                "asset_cfg": SceneEntityCfg("robot"),
+                "scale_range": dr_cfg.bam_current_limit_scale_range,
             },
         )
         events["randomize_armature"] = EventTermCfg(

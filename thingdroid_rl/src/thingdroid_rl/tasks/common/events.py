@@ -63,9 +63,51 @@ def randomize_bam_friction(
     env: ManagerBasedRlEnv,
     env_ids: torch.Tensor | None,
     asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
-    scale_range: tuple[float, float] = (0.9, 1.1),
+    scale_range: tuple[float, float] = (0.20, 1.50),
 ) -> None:
-    """Sample per-env BAM friction multiplier on reset."""
+    """Sample per-joint BAM friction multiplier on reset."""
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    if len(env_ids) == 0:
+        return
+    asset = env.scene[asset_cfg.name]
+    lo, hi = scale_range
+    for act in asset.actuators:
+        if hasattr(act, "set_friction_scale") and getattr(act, "friction_scale", None) is not None:
+            ncols = int(act.friction_scale.shape[1])
+            scales = torch.empty((len(env_ids), ncols), device=env.device).uniform_(lo, hi)
+            act.set_friction_scale(env_ids, scales)
+
+
+def randomize_bam_gains(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor | None,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
+    kp_scale_range: tuple[float, float] = (0.70, 1.40),
+    kd_scale_range: tuple[float, float] = (0.40, 1.15),
+) -> None:
+    """Sample per-env BAM `kp_scale` and back-EMF `kd_scale` on reset."""
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    if len(env_ids) == 0:
+        return
+    asset = env.scene[asset_cfg.name]
+    kp_lo, kp_hi = kp_scale_range
+    kd_lo, kd_hi = kd_scale_range
+    kp_scales = torch.empty((len(env_ids), 1), device=env.device).uniform_(kp_lo, kp_hi)
+    kd_scales = torch.empty((len(env_ids), 1), device=env.device).uniform_(kd_lo, kd_hi)
+    for act in asset.actuators:
+        if hasattr(act, "set_gains"):
+            act.set_gains(env_ids, kp_scale=kp_scales, kd_scale=kd_scales)
+
+
+def randomize_bam_current_limit(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor | None,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ROBOT_CFG,
+    scale_range: tuple[float, float] = (0.80, 1.25),
+) -> None:
+    """Sample per-env BAM phase-current limit multiplier on reset."""
     if env_ids is None:
         env_ids = torch.arange(env.num_envs, device=env.device)
     if len(env_ids) == 0:
@@ -74,5 +116,5 @@ def randomize_bam_friction(
     lo, hi = scale_range
     scales = torch.empty((len(env_ids), 1), device=env.device).uniform_(lo, hi)
     for act in asset.actuators:
-        if hasattr(act, "set_friction_scale"):
-            act.set_friction_scale(env_ids, scales)
+        if hasattr(act, "set_current_limit_scale"):
+            act.set_current_limit_scale(env_ids, scales)

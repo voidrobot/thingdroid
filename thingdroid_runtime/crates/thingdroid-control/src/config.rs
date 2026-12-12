@@ -42,7 +42,11 @@ pub struct RuntimeConfig {
     pub auto_recover: bool,
     pub control_hz: u32,
     pub kp: u16,
+    #[serde(default)]
+    pub walking_kp: Option<u16>,
     pub max_current_a: f64,
+    #[serde(default)]
+    pub walking_max_current_a: Option<f64>,
     pub cmd_vel_timeout_s: f64,
     pub fall_status_timeout_s: f64,
     pub checkpoints_dir: PathBuf,

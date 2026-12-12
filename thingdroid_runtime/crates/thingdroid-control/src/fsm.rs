@@ -19,7 +19,7 @@ pub const RECOVERY_MAX_ATTEMPTS: u8 = 3;
 pub const FALLEN_LIMP_DWELL_S: f64 = 0.5;
 pub const FALLD_BOOT_GRACE_S: f64 = 5.0;
 pub const HANDOFF_COS_SIM_MIN: f64 = 0.96;
-pub const HANDOFF_QRMS_MAX: f64 = 0.35;
+pub const HANDOFF_QRMS_MAX: f64 = 0.42;
 pub const HANDOFF_ANG_VEL_MAX: f64 = 0.50;
 pub const HANDOFF_DQ_RMS_MAX: f64 = 0.35;
 pub const UPRIGHT_STAND_COS_MIN: f64 = 0.90;
@@ -92,7 +92,15 @@ pub struct FsmConfig {
     pub default_locomotion_mode: LocomotionMode,
     pub auto_recover: bool,
     pub kp: u16,
+    /// Optional P-gain override used in `Walking` / `Transitioning` / `StandingUp`
+    /// (`None` uses `kp`). Allows lower zero-oscillation `kp` in `Recovering`
+    /// (`action_scale=1.5`) and stiffer stance support in `Walking` (`action_scale=0.5`).
+    pub walking_kp: Option<u16>,
     pub max_current_a: f64,
+    /// Optional per-joint current limit (A) used in `Walking` / `Transitioning` / `StandingUp`
+    /// (`None` uses `max_current_a`). Keeps `Recovering` startup safe for 120 W PSU while
+    /// giving supporting fingers (Thumb/Middle) higher single-leg stance torque in `Walking`.
+    pub walking_max_current_a: Option<f64>,
 }
 
 impl Default for FsmConfig {
@@ -101,7 +109,9 @@ impl Default for FsmConfig {
             default_locomotion_mode: LocomotionMode::Thing,
             auto_recover: true,
             kp: 600,
+            walking_kp: None,
             max_current_a: 0.80,
+            walking_max_current_a: None,
         }
     }
 }
@@ -214,10 +224,21 @@ impl StateMachine {
     }
 
     fn active_cmd(&self, target_positions_rad: [f64; NUM_JOINTS]) -> ActuatorCmd {
+        let (kp, max_current_a) = match self.state {
+            RobotState::Walking { .. }
+            | RobotState::Transitioning { .. }
+            | RobotState::StandingUp { .. } => (
+                self.cfg.walking_kp.unwrap_or(self.cfg.kp),
+                self.cfg
+                    .walking_max_current_a
+                    .unwrap_or(self.cfg.max_current_a),
+            ),
+            _ => (self.cfg.kp, self.cfg.max_current_a),
+        };
         ActuatorCmd {
             target_positions_rad,
-            position_p_gain: self.cfg.kp,
-            max_current_a: self.cfg.max_current_a,
+            position_p_gain: kp,
+            max_current_a,
             torque_enabled: true,
         }
     }
@@ -849,7 +870,7 @@ mod tests {
             RobotState::Walking { phase_rad, .. } => *phase_rad,
             _ => unreachable!(),
         };
-        let expected_thing_dp = TAU * 1.55 * 0.02;
+        let expected_thing_dp = TAU * thingdroid_core::stance::THING_GAIT_FREQ_HZ * 0.02;
         assert!(((phase_after - phase_before).rem_euclid(TAU) - expected_thing_dp).abs() < 1e-9);
 
         // Switch directly to Spider (via_spider=false -> 1.5s) and verify 1.2 Hz

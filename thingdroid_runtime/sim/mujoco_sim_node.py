@@ -33,8 +33,8 @@ from zenoh_common import (
 
 VIN = 11.1
 # Matches `XC330_DEFAULT_ERROR_GAIN` in `thingdroid_rl/actuator/xc330_bam.py`
-# (`XL330_ENCODER_COUNTS_PER_REV / (2*pi) / (XL330_KP_DIVISOR=256 * XL330_PWM_LIMIT=885)`).
-ERROR_GAIN = (4096.0 / (2.0 * math.pi)) / (256.0 * 885.0)
+# (`XL330_ENCODER_COUNTS_PER_REV / (2*pi) / (XC330_KP_DIVISOR=128 * XL330_PWM_LIMIT=885)`).
+ERROR_GAIN = (4096.0 / (2.0 * math.pi)) / (128.0 * 885.0)
 SIM_DT = 0.005
 DECIMATION = 4
 

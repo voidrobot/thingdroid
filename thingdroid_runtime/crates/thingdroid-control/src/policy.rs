@@ -632,15 +632,15 @@ mod tests {
             );
         }
 
-        // Test with non-zero default
-        let default_q2 = [1.0; NUM_JOINTS];
+        // Test with non-zero default inside all physical joint limits
+        let default_q2 = [0.2; NUM_JOINTS];
         let result2 = scale_and_clamp_targets(&default_q2, &action, scale);
 
-        // Expected: 1.0 + 0.5 * 0.2 = 1.1
+        // Expected: 0.2 + 0.5 * 0.2 = 0.3
         for i in 0..NUM_JOINTS {
             assert!(
-                (result2[i] - 1.1).abs() < 1e-9,
-                "Expected 1.1 (default + scale * action), got {}",
+                (result2[i] - 0.3).abs() < 1e-9,
+                "Expected 0.3 (default + scale * action), got {}",
                 result2[i]
             );
         }

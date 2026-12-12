@@ -1,6 +1,6 @@
 seed: 42
 num_steps_per_env: 24
-max_iterations: 3200
+max_iterations: 1000
 obs_groups:
   actor: !!python/tuple
   - actor
@@ -8,13 +8,13 @@ obs_groups:
   - critic
 save_interval: 200
 experiment_name: thingdroid_thing
-run_name: thing_v3_standing_pose
+run_name: wide_dr_kp145_1hz
 logger: tensorboard
 wandb_project: mjlab
 wandb_tags: !!python/tuple []
-resume: false
-load_run: .*
-load_checkpoint: model_.*.pt
+resume: true
+load_run: warm_start_base
+load_checkpoint: model_1199.pt
 clip_actions: null
 upload_model: true
 class_name: OnPolicyRunner

@@ -5,7 +5,7 @@ use crate::{LocomotionMode, NUM_JOINTS};
 pub const LOCOMOTION_ACTION_SCALE: f64 = 0.5;
 pub const RECOVERY_ACTION_SCALE: f64 = 1.5;
 pub const GAIT_FREQ_HZ: f64 = 1.2;
-pub const THING_GAIT_FREQ_HZ: f64 = 1.55;
+pub const THING_GAIT_FREQ_HZ: f64 = 1.00;
 
 pub fn gait_freq_hz(mode: LocomotionMode) -> f64 {
     match mode {
@@ -80,9 +80,9 @@ pub fn target_projected_gravity(mode: LocomotionMode) -> [f64; 3] {
 ///
 /// OpMode 5 P-only control computes `duty = (q_target - q) * kp * error_gain`;
 /// clamping `q_target` strictly to `[Q_MIN, Q_MAX]` zeroes out pushing/bracing torque
-/// at joint stops. A 1.0 rad margin preserves full trained policy authority while
-/// bounding pathological outputs.
-pub const Q_TARGET_MARGIN_RAD: f64 = 1.0;
+/// at joint stops. A 0.50 rad margin retains >=70% of 0.40 A bracing torque at kp=110
+/// while halving stopper overload risk compared to 1.0 rad.
+pub const Q_TARGET_MARGIN_RAD: f64 = 0.50;
 
 /// Clamp joint targets to physical joint limits plus virtual-spring margin.
 pub fn clamp_joint_targets(targets: &mut [f64; NUM_JOINTS]) {
@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(gait_freq_hz(LocomotionMode::HermitCrab), 1.2);
         assert_eq!(gait_freq_hz(LocomotionMode::Spider), 1.2);
         assert_eq!(gait_freq_hz(LocomotionMode::Crab), 1.2);
-        assert_eq!(gait_freq_hz(LocomotionMode::Thing), 1.55);
+        assert_eq!(gait_freq_hz(LocomotionMode::Thing), THING_GAIT_FREQ_HZ);
     }
 
     #[test]
@@ -164,7 +164,7 @@ mod tests {
         let mut targets = [-10.0; NUM_JOINTS];
         clamp_joint_targets(&mut targets);
         for i in 0..NUM_JOINTS {
-            let expected_low = expected_q_min[i] - 1.0;
+            let expected_low = expected_q_min[i] - Q_TARGET_MARGIN_RAD;
             assert!(
                 (targets[i] - expected_low).abs() < 1e-9,
                 "joint {i}: got {}, expected {expected_low}",
@@ -175,7 +175,7 @@ mod tests {
         let mut targets = [10.0; NUM_JOINTS];
         clamp_joint_targets(&mut targets);
         for i in 0..NUM_JOINTS {
-            let expected_high = Q_MAX[i] + 1.0;
+            let expected_high = Q_MAX[i] + Q_TARGET_MARGIN_RAD;
             assert!(
                 (targets[i] - expected_high).abs() < 1e-9,
                 "joint {i}: got {}, expected {expected_high}",

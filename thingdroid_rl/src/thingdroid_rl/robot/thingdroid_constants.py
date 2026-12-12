@@ -107,13 +107,13 @@ def make_xc330_actuator_cfg(
     *,
     play: bool = False,
     json_path: Path | str = XC330_PROVISIONAL_JSON,
-    kp_fw: float = 600.0,
-    max_current: float = 0.80,
+    kp_fw: float = 145.0,
+    max_current: float = 0.40,
 ) -> XC330BamActuatorCfg:
     """Create XC330-T288-T BAM actuator config (DR disabled in `play=True`).
 
-    Uses Stage 1 provisional JSON (`xc330_provisional.json`) by default; pass Stage 2
-    SysID JSON (`xc330_t288_t.json`) without code changes once identified.
+    Centered on the verified real-hand walking sweet spot (`kp_fw=145`,
+    `max_current=0.40 A` at `XC330_KP_DIVISOR=128`) with delay DR (`1..4` sim steps = `5..20 ms`).
     """
     return XC330BamActuatorCfg(
         json_path=str(json_path),
@@ -122,10 +122,10 @@ def make_xc330_actuator_cfg(
         kp_fw=kp_fw,
         max_current=max_current,
         vin_range=None if play else (10.5, 11.8),
-        vin_drop_gain_range=None if play else (0.0, 0.15),
+        vin_drop_gain_range=None if play else (0.0, 0.25),
         vin_min=9.5,
         delay_min_lag=2 if play else 1,
-        delay_max_lag=2 if play else 3,
+        delay_max_lag=2 if play else 4,
         delay_update_period=4,
     )
 
