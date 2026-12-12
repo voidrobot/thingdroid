@@ -37,6 +37,7 @@ mgmt_port = 5000
 timeout_ms = 50
 init_timeout_ms = 1500
 pacing_enabled = false
+position_d_gain = 0
 skip_mgmt_init = false
 enable_telemetry_broadcast = false
 imu_axis_map = ["+x", "+y", "+z"]

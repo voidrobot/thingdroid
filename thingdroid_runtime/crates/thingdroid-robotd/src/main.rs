@@ -1,7 +1,9 @@
 //! `thingdroid-robotd`: 50 Hz control daemon owning `RobotHal`, `StateMachine`, and ONNX policies.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -54,6 +56,74 @@ struct Args {
     real_mgmt_port: Option<u16>,
     #[arg(long)]
     real_skip_mgmt_init: bool,
+    #[arg(long)]
+    dump_csv: Option<PathBuf>,
+}
+
+struct CsvDumper {
+    writer: BufWriter<File>,
+    started_at: Instant,
+}
+
+impl CsvDumper {
+    fn create(path: &Path) -> std::io::Result<Self> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut writer = BufWriter::new(File::create(path)?);
+        write!(writer, "seq,t_s,state,torque,kp,max_cur_a,gx,gy,gz,wx,wy,wz")?;
+        for i in 0..20 {
+            write!(writer, ",q{i}")?;
+        }
+        for i in 0..20 {
+            write!(writer, ",dq{i}")?;
+        }
+        for i in 0..20 {
+            write!(writer, ",tgt{i}")?;
+        }
+        writeln!(writer)?;
+        writer.flush()?;
+        Ok(Self {
+            writer,
+            started_at: Instant::now(),
+        })
+    }
+
+    fn write_tick(&mut self, seq: u64, state: StateName, sensors: &SensorFrame, cmd: &ActuatorCmd) {
+        let t_s = self.started_at.elapsed().as_secs_f64();
+        let _ = write!(
+            self.writer,
+            "{seq},{t_s:.4},{state:?},{},{},{:.3},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5}",
+            u8::from(cmd.torque_enabled),
+            cmd.position_p_gain,
+            cmd.max_current_a,
+            sensors.projected_gravity_body[0],
+            sensors.projected_gravity_body[1],
+            sensors.projected_gravity_body[2],
+            sensors.imu_ang_vel_rad_s[0],
+            sensors.imu_ang_vel_rad_s[1],
+            sensors.imu_ang_vel_rad_s[2],
+        );
+        for v in sensors.joint_positions_rad {
+            let _ = write!(self.writer, ",{v:.5}");
+        }
+        for v in sensors.joint_velocities_rad_s {
+            let _ = write!(self.writer, ",{v:.5}");
+        }
+        for v in cmd.target_positions_rad {
+            let _ = write!(self.writer, ",{v:.5}");
+        }
+        let _ = writeln!(self.writer);
+        if seq.is_multiple_of(25) {
+            let _ = self.writer.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        let _ = self.writer.flush();
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -198,6 +268,7 @@ struct ControlLoopContext {
     estop_latched: Arc<AtomicBool>,
     sensors_tx: watch::Sender<Option<SensorTelemetry>>,
     state_tx: watch::Sender<Option<RobotTelemetry>>,
+    csv_dumper: Option<CsvDumper>,
     shutdown: Arc<AtomicBool>,
 }
 
@@ -325,9 +396,15 @@ fn run_control_loop(mut ctx: ControlLoopContext) {
             error!("HAL write_cmd error: {e}");
             fsm.enter_fault(FaultReason::HalError(e.to_string()));
         }
+        if let Some(dumper) = ctx.csv_dumper.as_mut() {
+            dumper.write_tick(seq, fsm.state_name(), &sensors, &cmd);
+        }
 
         let transitioned = fsm.state_name() != last_state_name;
         if transitioned {
+            if let Some(dumper) = ctx.csv_dumper.as_mut() {
+                dumper.flush();
+            }
             info!(
                 from = ?last_state_name,
                 to = ?fsm.state_name(),
@@ -354,6 +431,9 @@ fn run_control_loop(mut ctx: ControlLoopContext) {
         }
     }
 
+    if let Some(dumper) = ctx.csv_dumper.as_mut() {
+        dumper.flush();
+    }
     if let Err(e) = ctx.hal.set_torque(false) {
         warn!("HAL set_torque(false) failed during shutdown: {e}");
     }
@@ -441,6 +521,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let sensors_tx = spawn_publisher_task::<SensorTelemetry>(&session, shutdown.clone()).await?;
     let state_tx = spawn_publisher_task::<RobotTelemetry>(&session, shutdown.clone()).await?;
 
+    let csv_dumper = match args.dump_csv.as_deref() {
+        Some(path) => {
+            let dumper = CsvDumper::create(path)?;
+            info!(path = %path.display(), "50 Hz joint/IMU CSV dump enabled");
+            Some(dumper)
+        }
+        None => None,
+    };
+
     let ctx = ControlLoopContext {
         hal,
         policies,
@@ -459,6 +548,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         estop_latched,
         sensors_tx,
         state_tx,
+        csv_dumper,
         shutdown: shutdown.clone(),
     };
 

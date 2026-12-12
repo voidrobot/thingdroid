@@ -147,6 +147,8 @@ pub struct RealHandConfig {
     pub rt_lock_memory: bool,
     #[serde(default = "default_initial_kp")]
     pub initial_kp: u16,
+    #[serde(default)]
+    pub position_d_gain: u16,
     #[serde(default = "default_joint_signs")]
     pub joint_signs: [f64; NUM_JOINTS],
     #[serde(default = "default_joint_offsets_rad")]
@@ -171,6 +173,7 @@ impl Default for RealHandConfig {
             rt_sched_fifo_priority: None,
             rt_lock_memory: false,
             initial_kp: default_initial_kp(),
+            position_d_gain: 0,
             joint_signs: default_joint_signs(),
             joint_offsets_rad: default_joint_offsets_rad(),
             imu_axis_map: default_imu_axis_map(),
@@ -582,11 +585,12 @@ impl RealHandHal {
 
         if cmd.position_p_gain != self.applied_kp {
             let kp = cmd.position_p_gain;
+            let kd = self.config.position_d_gain;
             let hand = self
                 .hand
                 .as_mut()
                 .ok_or_else(|| HalError::Comm("RealHandHal not connected".into()))?;
-            hand.set_pid_gains(&[kp; NUM_JOINTS], &[0; NUM_JOINTS], &[0; NUM_JOINTS])
+            hand.set_pid_gains(&[kp; NUM_JOINTS], &[0; NUM_JOINTS], &[kd; NUM_JOINTS])
                 .map_err(|e| HalError::Comm(format!("FastMotion set_pid_gains failed: {e}")))?;
             self.applied_kp = kp;
         }
@@ -691,7 +695,8 @@ impl RobotHal for RealHandHal {
         }
 
         let kp = self.config.initial_kp;
-        hand.set_pid_gains(&[kp; NUM_JOINTS], &[0; NUM_JOINTS], &[0; NUM_JOINTS])
+        let kd = self.config.position_d_gain;
+        hand.set_pid_gains(&[kp; NUM_JOINTS], &[0; NUM_JOINTS], &[kd; NUM_JOINTS])
             .map_err(|e| HalError::Comm(format!("FastMotion set_pid_gains failed: {e}")))?;
 
         let init = hand
@@ -711,6 +716,7 @@ impl RobotHal for RealHandHal {
             fw = format_args!("0x{:04X}", dev.firmware_version),
             serial = %dev.serial_number,
             kp,
+            kd,
             rtt_us = init.rtt_us,
             "RealHandHal FastMotion UDP handshake succeeded"
         );

@@ -265,6 +265,18 @@ fn emergency_stop(hal: &mut RealHandHal) {
     let _ = hal.set_torque(false);
 }
 
+fn step_jog_50hz(
+    hal: &mut RealHandHal,
+    cmd: &ActuatorCmd,
+) -> Result<thingdroid_core::hal::SensorFrame, thingdroid_core::hal::HalError> {
+    let t0 = Instant::now();
+    let res = hal.step(cmd);
+    if let Some(rem) = Duration::from_millis(20).checked_sub(t0.elapsed()) {
+        std::thread::sleep(rem);
+    }
+    res
+}
+
 fn run_imu_pose(hal: &mut RealHandHal, pose: ImuPose) -> Result<(), Box<dyn std::error::Error>> {
     hal.set_torque(false)?;
 
@@ -383,7 +395,7 @@ fn run_jog(
             max_current_a: max_cur_a,
             torque_enabled: true,
         };
-        if let Err(e) = hal.step(&cmd) {
+        if let Err(e) = step_jog_50hz(hal, &cmd) {
             emergency_stop(hal);
             done.store(true, Ordering::Release);
             return Err(format!("ABORTED during homing tick {tick}: {e}").into());
@@ -404,7 +416,7 @@ fn run_jog(
             done.store(true, Ordering::Release);
             return Err("E-STOP triggered during zero-pose hold".into());
         }
-        match hal.step(&hold_zero_cmd) {
+        match step_jog_50hz(hal, &hold_zero_cmd) {
             Ok(f) => homed_q = f.joint_positions_rad,
             Err(e) => {
                 emergency_stop(hal);
@@ -460,7 +472,7 @@ fn run_jog(
                 torque_enabled: true,
             };
 
-            let frame = match hal.step(&move_cmd) {
+            let frame = match step_jog_50hz(hal, &move_cmd) {
                 Ok(f) => f,
                 Err(e) => {
                     emergency_stop(hal);
@@ -512,7 +524,7 @@ fn run_jog(
                 done.store(true, Ordering::Release);
                 return Err(format!("E-STOP triggered during hold of joint [{joint_idx:02}]").into());
             }
-            match hal.step(&hold_cmd) {
+            match step_jog_50hz(hal, &hold_cmd) {
                 Ok(f) => moved_q = f.joint_positions_rad[joint_idx],
                 Err(e) => {
                     emergency_stop(hal);
@@ -538,7 +550,7 @@ fn run_jog(
                 max_current_a: max_cur_a,
                 torque_enabled: true,
             };
-            match hal.step(&ret_cmd) {
+            match step_jog_50hz(hal, &ret_cmd) {
                 Ok(f) => homed_q = f.joint_positions_rad,
                 Err(e) => {
                     emergency_stop(hal);
