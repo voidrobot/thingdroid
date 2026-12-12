@@ -20,10 +20,6 @@ use crate::hal::ah_v6_ffi::{
 const MAX_SAFE_CURRENT_MA: f64 = 1000.0;
 const QUAT_NORM_EPS: f64 = 1e-6;
 #[cfg(has_ah_v6_core)]
-const SPIN_WAIT_MARGIN: Duration = Duration::from_micros(250);
-#[cfg(has_ah_v6_core)]
-const PRE_READ_MARGIN: Duration = Duration::from_micros(1000);
-#[cfg(has_ah_v6_core)]
 const MGMT_REBIND_DELAY: Duration = Duration::from_millis(200);
 
 /// Signed orthogonal axis permutation mapping raw IMU vectors into `root_body` frame.
@@ -370,8 +366,6 @@ pub struct RealHandHal {
     #[cfg(has_ah_v6_core)]
     prev_velocities_rad_s: [f64; NUM_JOINTS],
     #[cfg(has_ah_v6_core)]
-    next_deadline: Option<Instant>,
-    #[cfg(has_ah_v6_core)]
     last_rtt_us: u32,
 }
 
@@ -409,8 +403,6 @@ impl RealHandHal {
             prev_sample_at: None,
             #[cfg(has_ah_v6_core)]
             prev_velocities_rad_s: [0.0; NUM_JOINTS],
-            #[cfg(has_ah_v6_core)]
-            next_deadline: None,
             #[cfg(has_ah_v6_core)]
             last_rtt_us: 0,
         }
@@ -474,12 +466,6 @@ impl RealHandHal {
         Err(HalError::NotImplemented(
             "ah-v6-sdk not installed at build time; simulation-only build",
         ))
-    }
-
-    #[cfg(has_ah_v6_core)]
-    fn control_period(&self) -> Duration {
-        let hz = self.config.control_hz.max(1) as f64;
-        Duration::from_secs_f64(1.0 / hz)
     }
 
     #[cfg(has_ah_v6_core)]
@@ -591,18 +577,41 @@ impl RealHandHal {
     }
 
     #[cfg(has_ah_v6_core)]
-    fn pace_until(&self, target: Instant) {
-        let now = Instant::now();
-        if now >= target {
-            return;
+    fn send_fast_cmd(&mut self, cmd: &ActuatorCmd) -> Result<FastStepResult, HalError> {
+        self.maybe_configure_realtime_thread();
+
+        if cmd.position_p_gain != self.applied_kp {
+            let kp = cmd.position_p_gain;
+            let hand = self
+                .hand
+                .as_mut()
+                .ok_or_else(|| HalError::Comm("RealHandHal not connected".into()))?;
+            hand.set_pid_gains(&[kp; NUM_JOINTS], &[0; NUM_JOINTS], &[0; NUM_JOINTS])
+                .map_err(|e| HalError::Comm(format!("FastMotion set_pid_gains failed: {e}")))?;
+            self.applied_kp = kp;
         }
-        let remaining = target - now;
-        if let Some(sleep_dur) = remaining.checked_sub(SPIN_WAIT_MARGIN) {
-            std::thread::sleep(sleep_dur);
-        }
-        while Instant::now() < target {
-            std::hint::spin_loop();
-        }
+
+        let goal_positions_rad = self.apply_joint_inverse(cmd.target_positions_rad);
+        let cur_ma = clamp_current_ma(cmd.max_current_a, cmd.torque_enabled);
+        let fast_cmd = FastStepCmd {
+            goal_positions_rad,
+            goal_currents_ma: [cur_ma; NUM_JOINTS],
+            torque_enabled: cmd.torque_enabled,
+            estop: false,
+            op_mode: OpMode::PositionControl,
+        };
+
+        let step_res = {
+            let hand = self
+                .hand
+                .as_mut()
+                .ok_or_else(|| HalError::Comm("RealHandHal not connected".into()))?;
+            hand.step_full(&fast_cmd)
+                .map_err(|e| HalError::Comm(format!("FastMotion step_full failed: {e}")))?
+        };
+        self.last_rtt_us = step_res.rtt_us;
+        self.check_feedback_health(&step_res)?;
+        Ok(step_res)
     }
 }
 
@@ -694,7 +703,6 @@ impl RobotHal for RealHandHal {
         self.prev_sample_positions_rad = self.apply_joint_forward(init.positions_rad);
         self.prev_sample_at = Some(Instant::now());
         self.prev_velocities_rad_s = [0.0; NUM_JOINTS];
-        self.next_deadline = None;
         self.hand = Some(hand);
 
         tracing::info!(
@@ -709,71 +717,29 @@ impl RobotHal for RealHandHal {
         Ok(())
     }
 
-    fn step(&mut self, cmd: &ActuatorCmd) -> Result<SensorFrame, HalError> {
+    fn read_sensors(&mut self) -> Result<SensorFrame, HalError> {
         self.maybe_configure_realtime_thread();
-
-        if cmd.position_p_gain != self.applied_kp {
-            let kp = cmd.position_p_gain;
+        let fresh = {
             let hand = self
                 .hand
                 .as_mut()
                 .ok_or_else(|| HalError::Comm("RealHandHal not connected".into()))?;
-            hand.set_pid_gains(&[kp; NUM_JOINTS], &[0; NUM_JOINTS], &[0; NUM_JOINTS])
-                .map_err(|e| HalError::Comm(format!("FastMotion set_pid_gains failed: {e}")))?;
-            self.applied_kp = kp;
-        }
-
-        let goal_positions_rad = self.apply_joint_inverse(cmd.target_positions_rad);
-        let cur_ma = clamp_current_ma(cmd.max_current_a, cmd.torque_enabled);
-        let fast_cmd = FastStepCmd {
-            goal_positions_rad,
-            goal_currents_ma: [cur_ma; NUM_JOINTS],
-            torque_enabled: cmd.torque_enabled,
-            estop: false,
-            op_mode: OpMode::PositionControl,
+            hand.read_full_state()
+                .map_err(|e| HalError::Comm(format!("FastMotion read_full_state failed: {e}")))?
         };
+        self.last_rtt_us = fresh.rtt_us;
+        self.check_feedback_health(&fresh)?;
+        self.build_sensor_frame(&fresh, Instant::now())
+    }
 
-        // 1. Immediately actuate newly computed command (zero idle latency after inference).
-        let step_res = {
-            let hand = self
-                .hand
-                .as_mut()
-                .ok_or_else(|| HalError::Comm("RealHandHal not connected".into()))?;
-            hand.step_full(&fast_cmd)
-                .map_err(|e| HalError::Comm(format!("FastMotion step_full failed: {e}")))?
-        };
-        self.last_rtt_us = step_res.rtt_us;
-        self.check_feedback_health(&step_res)?;
+    fn write_cmd(&mut self, cmd: &ActuatorCmd) -> Result<(), HalError> {
+        let _ = self.send_fast_cmd(cmd)?;
+        Ok(())
+    }
 
-        // 2. When pacing is enabled, wait until just before the next 50 Hz tick boundary,
-        //    then fetch a fresh sensor snapshot so the next policy inference -> actuation
-        //    executes back-to-back with ~1-2 ms total latency.
-        if self.config.pacing_enabled {
-            let period = self.control_period();
-            let now = Instant::now();
-            let deadline = match self.next_deadline {
-                Some(prev) if prev + period > now => prev + period,
-                _ => now + period,
-            };
-            self.next_deadline = Some(deadline);
-
-            let read_target = deadline.checked_sub(PRE_READ_MARGIN).unwrap_or(deadline);
-            self.pace_until(read_target);
-
-            let fresh = {
-                let hand = self
-                    .hand
-                    .as_mut()
-                    .ok_or_else(|| HalError::Comm("RealHandHal not connected".into()))?;
-                hand.read_full_state()
-                    .map_err(|e| HalError::Comm(format!("FastMotion read_full_state failed: {e}")))?
-            };
-            self.last_rtt_us = fresh.rtt_us;
-            self.check_feedback_health(&fresh)?;
-            self.build_sensor_frame(&fresh, Instant::now())
-        } else {
-            self.build_sensor_frame(&step_res, Instant::now())
-        }
+    fn step(&mut self, cmd: &ActuatorCmd) -> Result<SensorFrame, HalError> {
+        let step_res = self.send_fast_cmd(cmd)?;
+        self.build_sensor_frame(&step_res, Instant::now())
     }
 
     fn set_torque(&mut self, enabled: bool) -> Result<(), HalError> {
@@ -809,6 +775,18 @@ impl RobotHal for RealHandHal {
             motion_port = self.config.motion_port,
             "RealHandHal unavailable: ah-v6-sdk (>=0.3.0) was not installed at build time"
         );
+        Err(HalError::NotImplemented(
+            "ah-v6-sdk not installed at build time; simulation-only build",
+        ))
+    }
+
+    fn read_sensors(&mut self) -> Result<SensorFrame, HalError> {
+        Err(HalError::NotImplemented(
+            "ah-v6-sdk not installed at build time; simulation-only build",
+        ))
+    }
+
+    fn write_cmd(&mut self, _cmd: &ActuatorCmd) -> Result<(), HalError> {
         Err(HalError::NotImplemented(
             "ah-v6-sdk not installed at build time; simulation-only build",
         ))

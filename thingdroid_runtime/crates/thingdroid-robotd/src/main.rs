@@ -15,7 +15,6 @@ use thingdroid_control::hal::{
 };
 use thingdroid_control::policy::{OnnxPolicyBank, PolicyEvaluator, ZeroPolicyEvaluator};
 use thingdroid_core::StateName;
-use thingdroid_core::stance::FLAT_PALM_Q;
 use thingdroid_ipc::{
     CmdVel, ENV_ZENOH_SOCKET, FallStatus, ModeCommand, ModeCommandSubscriber, RobotTelemetry,
     SensorTelemetry, Topic, TopicPublisher, TopicSubscriber, default_socket_path,
@@ -234,7 +233,6 @@ fn publish_telemetry(
 
 fn run_control_loop(mut ctx: ControlLoopContext) {
     let mut fsm = StateMachine::new(ctx.fsm_cfg);
-    let mut last_cmd = ActuatorCmd::limp(FLAT_PALM_Q, ctx.fsm_cfg.kp, ctx.fsm_cfg.max_current_a);
     let mut seq: u64 = 0;
     let mut last_state_name = fsm.state_name();
 
@@ -242,17 +240,18 @@ fn run_control_loop(mut ctx: ControlLoopContext) {
         let tick_start = Instant::now();
         seq = seq.wrapping_add(1);
 
-        // 1. Step HAL to apply previous command and read fresh sensors.
-        let sensors: SensorFrame = match ctx.hal.step(&last_cmd) {
+        // 1. Read fresh sensors at the start of the 50 Hz tick (~1.1 ms on RealHandHal).
+        let sensors: SensorFrame = match ctx.hal.read_sensors() {
             Ok(s) => s,
             Err(e) => {
-                error!("HAL step error: {e}");
+                error!("HAL read_sensors error: {e}");
                 fsm.enter_fault(FaultReason::HalError(e.to_string()));
-                last_cmd = ActuatorCmd::limp(
+                let limp = ActuatorCmd::limp(
                     fsm.last_finite_positions(),
                     ctx.fsm_cfg.kp,
                     ctx.fsm_cfg.max_current_a,
                 );
+                let _ = ctx.hal.write_cmd(&limp);
                 // Drain mode commands so E-Stop or ResetFault -> clear_fault still works.
                 match pop_mode_command(&ctx.estop_latched, &ctx.mode_queue) {
                     Some(ModeCommand::EStop) => fsm.enter_fault(FaultReason::EStop),
@@ -313,8 +312,8 @@ fn run_control_loop(mut ctx: ControlLoopContext) {
             mode_cmd = None;
         }
 
-        // 4. Advance deterministic FSM.
-        last_cmd = fsm.tick(
+        // 4. Advance deterministic FSM and immediately write command (zero 1-tick sleep lag).
+        let cmd = fsm.tick(
             ctx.period,
             &sensors,
             cmd_vel,
@@ -322,6 +321,10 @@ fn run_control_loop(mut ctx: ControlLoopContext) {
             fresh_fall,
             ctx.policies.as_mut(),
         );
+        if let Err(e) = ctx.hal.write_cmd(&cmd) {
+            error!("HAL write_cmd error: {e}");
+            fsm.enter_fault(FaultReason::HalError(e.to_string()));
+        }
 
         let transitioned = fsm.state_name() != last_state_name;
         if transitioned {

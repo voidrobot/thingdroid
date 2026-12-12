@@ -16,6 +16,7 @@ pub struct SimHal {
     last_positions: [f64; NUM_JOINTS],
     last_kp: u16,
     last_max_current_a: f64,
+    last_sensors: Option<SensorFrame>,
 }
 
 impl SimHal {
@@ -26,6 +27,7 @@ impl SimHal {
             last_positions: [0.0; NUM_JOINTS],
             last_kp: 600,
             last_max_current_a: 0.80,
+            last_sensors: None,
         }
     }
 }
@@ -47,6 +49,23 @@ impl RobotHal for SimHal {
                 got: format!("proto={}, joints={}", resp.protocol, resp.joints),
             });
         }
+        self.last_sensors = None;
+        Ok(())
+    }
+
+    fn read_sensors(&mut self) -> Result<SensorFrame, HalError> {
+        if let Some(frame) = self.last_sensors {
+            return Ok(frame);
+        }
+        let limp = ActuatorCmd::limp(self.last_positions, self.last_kp, self.last_max_current_a);
+        let frame = self.step(&limp)?;
+        self.last_sensors = Some(frame);
+        Ok(frame)
+    }
+
+    fn write_cmd(&mut self, cmd: &ActuatorCmd) -> Result<(), HalError> {
+        let frame = self.step(cmd)?;
+        self.last_sensors = Some(frame);
         Ok(())
     }
 

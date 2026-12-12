@@ -93,6 +93,11 @@ impl ActuatorCmd {
 /// Unified hardware/simulator interface owned exclusively by `thingdroid-robotd`.
 pub trait RobotHal: Send {
     fn hello(&mut self) -> Result<(), HalError>;
+    /// Read the latest synchronized sensor frame at the start of a control tick.
+    fn read_sensors(&mut self) -> Result<SensorFrame, HalError>;
+    /// Immediately send the newly computed actuator command to hardware/simulator.
+    fn write_cmd(&mut self, cmd: &ActuatorCmd) -> Result<(), HalError>;
+    /// Combined write-then-read step used by open-loop utilities and unit tests.
     fn step(&mut self, cmd: &ActuatorCmd) -> Result<SensorFrame, HalError>;
     fn set_torque(&mut self, enabled: bool) -> Result<(), HalError>;
     fn clear_fault(&mut self) -> Result<(), HalError>;

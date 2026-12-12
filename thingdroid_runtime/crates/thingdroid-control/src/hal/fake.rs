@@ -41,6 +41,21 @@ impl RobotHal for FakeHal {
         Ok(())
     }
 
+    fn read_sensors(&mut self) -> Result<SensorFrame, HalError> {
+        Ok(SensorFrame {
+            joint_positions_rad: self.positions,
+            joint_velocities_rad_s: self.velocities,
+            imu_ang_vel_rad_s: self.gyro,
+            projected_gravity_body: self.projected_gravity,
+            fault_flags: self.fault_flags,
+        })
+    }
+
+    fn write_cmd(&mut self, cmd: &ActuatorCmd) -> Result<(), HalError> {
+        let _ = self.step(cmd)?;
+        Ok(())
+    }
+
     fn step(&mut self, cmd: &ActuatorCmd) -> Result<SensorFrame, HalError> {
         if self.fail_next_step {
             self.fail_next_step = false;
