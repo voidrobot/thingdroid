@@ -111,6 +111,33 @@ enum Command {
         #[arg(long, default_value_t = 5)]
         hz: u32,
     },
+    /// 200 Hz In-Situ SysID sweep (breakaway ramp + multi-kp step + chirp) for mounted hand.
+    Sysid {
+        /// Output CSV path.
+        #[arg(long)]
+        out: PathBuf,
+        /// Optional single joint index `0..19` (omit to sweep all 20 joints sequentially).
+        #[arg(long)]
+        joint: Option<usize>,
+        /// Phase current limit in mA (default 400 mA, hard-capped at 850 mA).
+        #[arg(long, default_value_t = 400)]
+        current_ma: u16,
+        /// Optional Position D Gain override for OpMode 5 damping sweep (default 0).
+        #[arg(long, default_value_t = 0)]
+        kd: u16,
+    },
+    /// Torque-OFF high-rate IMU logger (`gx,gy,gz,wx,wy,wz,rtt_us`) for static offset & dynamic lag SysID.
+    ImuLog {
+        /// Output CSV path.
+        #[arg(long)]
+        out: PathBuf,
+        /// Capture duration in seconds (default 12.0 s).
+        #[arg(long, default_value_t = 12.0)]
+        duration_s: f64,
+        /// Sampling rate in Hz (default 200 Hz).
+        #[arg(long, default_value_t = 200)]
+        hz: u32,
+    },
 }
 
 #[derive(Debug, Parser)]
@@ -679,6 +706,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         real_cfg.skip_mgmt_init = true;
     }
 
+    if let Command::Sysid { kd, .. } = args.command {
+        real_cfg.position_d_gain = kd;
+    }
+
     let mut hal = RealHandHal::from_config(real_cfg);
     hal.hello()?;
 
@@ -690,9 +721,349 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             current_ma,
         } => run_jog(&mut hal, joint, delta_rad, current_ma),
         Command::Passive { samples, hz } => run_passive(&mut hal, samples, hz),
+        Command::Sysid {
+            out,
+            joint,
+            current_ma,
+            ..
+        } => run_sysid(&mut hal, &out, joint, current_ma),
+        Command::ImuLog {
+            out,
+            duration_s,
+            hz,
+        } => run_imu_log(&mut hal, &out, duration_s, hz),
     };
     let _ = hal.set_torque(false);
     result
+}
+
+/// MuJoCo-verified (`ncon == 0`) collision-free park pose, center angle, and max safe amplitude
+/// for each of the 20 joints when mounted upright (wrist down, middle finger up).
+fn sysid_joint_plan(j: usize) -> ([f64; NUM_JOINTS], f64, f64) {
+    let mut park: [f64; NUM_JOINTS] = [
+        0.60, -0.70, 0.45, 0.45, // Thumb
+        0.25, 0.45, 0.45, 0.45, // Index
+        0.00, 0.45, 0.45, 0.45, // Middle
+        -0.25, 0.45, 0.45, 0.45, // Ring
+        -0.35, 0.45, 0.45, 0.45, // Pinky
+    ];
+    let (center, amp) = match j {
+        0 => {
+            for f in 1..5 {
+                park[f * 4 + 1] = 0.05;
+                park[f * 4 + 2] = 0.10;
+                park[f * 4 + 3] = 0.10;
+            }
+            (0.75, 0.35)
+        }
+        1 => {
+            for f in 1..5 {
+                park[f * 4 + 1] = 0.05;
+                park[f * 4 + 2] = 0.10;
+                park[f * 4 + 3] = 0.10;
+            }
+            park[0] = 0.70;
+            (-0.60, 0.35)
+        }
+        2 | 3 => {
+            for f in 1..5 {
+                park[f * 4 + 1] = 0.05;
+                park[f * 4 + 2] = 0.10;
+                park[f * 4 + 3] = 0.10;
+            }
+            park[0] = 0.70;
+            park[1] = -0.80;
+            (0.50, 0.35)
+        }
+        4 | 8 | 12 | 16 => {
+            let f_act = j / 4;
+            for f in 1..5 {
+                if f == f_act {
+                    park[f * 4 + 1] = 0.15;
+                    park[f * 4 + 2] = 0.15;
+                    park[f * 4 + 3] = 0.15;
+                } else {
+                    park[f * 4 + 1] = 1.10;
+                    park[f * 4 + 2] = 0.70;
+                    park[f * 4 + 3] = 0.40;
+                }
+            }
+            if j == 12 {
+                // Extra splay on neighbors verified `ncon == 0` in MuJoCo for ring_0
+                park[4] = 0.40;
+                park[8] = 0.10;
+                park[16] = -0.75;
+                (-0.30, 0.35)
+            } else {
+                let (lo, hi) = JOINT_LIMITS_RAD[j];
+                let lo_s = lo + 0.12;
+                let hi_s = hi - 0.12;
+                let c = 0.5 * (lo_s + hi_s);
+                let a = (0.5 * (hi_s - lo_s)).min(0.35);
+                (c, a)
+            }
+        }
+        _ => (0.55, 0.35),
+    };
+    park[j] = center;
+    (park, center, amp)
+}
+
+fn step_sysid_200hz(
+    hal: &mut RealHandHal,
+    cmd: &ActuatorCmd,
+    next_deadline: &mut Instant,
+) -> Result<thingdroid_control::hal::SensorFrame, Box<dyn std::error::Error>> {
+    let frame = hal.step(cmd)?;
+    let now = Instant::now();
+    let period = Duration::from_millis(5);
+    if *next_deadline > now {
+        std::thread::sleep(*next_deadline - now);
+        *next_deadline += period;
+    } else {
+        *next_deadline = now + period;
+    }
+    Ok(frame)
+}
+
+fn run_sysid(
+    hal: &mut RealHandHal,
+    out_path: &PathBuf,
+    single_joint: Option<usize>,
+    current_ma: u16,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    let max_cur_a = (f64::from(current_ma.min(850)) / 1000.0).max(0.15);
+    let joints: Vec<usize> = match single_joint {
+        Some(j) => {
+            if j >= NUM_JOINTS {
+                return Err(format!("joint index {j} out of range 0..19").into());
+            }
+            vec![j]
+        }
+        None => (0..NUM_JOINTS).collect(),
+    };
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
+    spawn_estop_monitors(Arc::clone(&stop), Arc::clone(&done));
+
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::File::create(out_path)?;
+    let mut writer = io::BufWriter::new(file);
+    writeln!(writer, "t_s,joint,phase,kp,max_cur_a,q,dq,tgt,gx,gy,gz")?;
+
+    let t_start = Instant::now();
+    let mut cur_q = hal.read_passive_frame()?.joint_positions_rad;
+    let mut next_deadline = Instant::now() + Duration::from_millis(5);
+
+    println!(
+        "[sysid] starting 200 Hz In-Situ SysID ({} joints, max_cur={:.2} A) -> {}",
+        joints.len(),
+        max_cur_a,
+        out_path.display()
+    );
+
+    for &j in &joints {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let (park, center, amp) = sysid_joint_plan(j);
+        let step_amp = (amp - 0.05).min(0.30);
+        println!(
+            "[sysid] joint [{j:02}] {:<18} center={center:+.3} step_amp={step_amp:.2}",
+            JOINT_NAMES[j]
+        );
+
+        // Smooth 0.75 s (150 ticks @ 200 Hz) ramp from cur_q to collision-free park pose
+        let start_q = cur_q;
+        for k in 1..=150 {
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let alpha = (k as f64) / 150.0;
+            let mut tgt = [0.0; NUM_JOINTS];
+            for i in 0..NUM_JOINTS {
+                tgt[i] = start_q[i] + (park[i] - start_q[i]) * alpha;
+            }
+            let cmd = ActuatorCmd {
+                target_positions_rad: tgt,
+                position_p_gain: 145,
+                max_current_a: max_cur_a,
+                torque_enabled: true,
+            };
+            let f = step_sysid_200hz(hal, &cmd, &mut next_deadline)?;
+            cur_q = f.joint_positions_rad;
+        }
+
+        let mut emit = |phase: &str, kp: u16, tgt_j: f64, hal: &mut RealHandHal| -> Result<(), Box<dyn std::error::Error>> {
+            let mut tgt = park;
+            tgt[j] = tgt_j;
+            let cmd = ActuatorCmd {
+                target_positions_rad: tgt,
+                position_p_gain: kp,
+                max_current_a: max_cur_a,
+                torque_enabled: true,
+            };
+            let f = step_sysid_200hz(hal, &cmd, &mut next_deadline)?;
+            cur_q = f.joint_positions_rad;
+            let t_s = t_start.elapsed().as_secs_f64();
+            let g = f.projected_gravity_body;
+            writeln!(
+                writer,
+                "{t_s:.5},{j},{phase},{kp},{max_cur_a:.3},{:.6},{:.5},{tgt_j:.6},{:.4},{:.4},{:.4}",
+                f.joint_positions_rad[j],
+                f.joint_velocities_rad_s[j],
+                g[0],
+                g[1],
+                g[2]
+            )?;
+            Ok(())
+        };
+
+        // Phase 1: Breakaway stiction ramps (+ and -) at kp=145, 0.15 rad/s
+        for _ in 0..30 {
+            if stop.load(Ordering::SeqCst) { break; }
+            emit("hold_pre_ramp", 145, center, hal)?;
+        }
+        for k in 0..240 {
+            if stop.load(Ordering::SeqCst) { break; }
+            let tgt_j = center + 0.15 * (k as f64 * 0.005);
+            emit("ramp_pos", 145, tgt_j, hal)?;
+        }
+        for k in 1..=50 {
+            if stop.load(Ordering::SeqCst) { break; }
+            let a = (k as f64) / 50.0;
+            emit("return_center", 145, (center + 0.18) * (1.0 - a) + center * a, hal)?;
+        }
+        for _ in 0..30 {
+            if stop.load(Ordering::SeqCst) { break; }
+            emit("hold_pre_ramp_neg", 145, center, hal)?;
+        }
+        for k in 0..240 {
+            if stop.load(Ordering::SeqCst) { break; }
+            let tgt_j = center - 0.15 * (k as f64 * 0.005);
+            emit("ramp_neg", 145, tgt_j, hal)?;
+        }
+        for k in 1..=50 {
+            if stop.load(Ordering::SeqCst) { break; }
+            let a = (k as f64) / 50.0;
+            emit("return_center", 145, (center - 0.18) * (1.0 - a) + center * a, hal)?;
+        }
+
+        // Phase 2: Step responses at kp = 110, 145, 250
+        for &kp in &[110u16, 145, 250] {
+            let tag_p = format!("step_pos_{kp}");
+            let tag_n = format!("step_neg_{kp}");
+            for _ in 0..30 {
+                if stop.load(Ordering::SeqCst) { break; }
+                emit("step_hold", kp, center, hal)?;
+            }
+            for _ in 0..70 {
+                if stop.load(Ordering::SeqCst) { break; }
+                emit(&tag_p, kp, center + step_amp, hal)?;
+            }
+            for _ in 0..70 {
+                if stop.load(Ordering::SeqCst) { break; }
+                emit(&tag_n, kp, center - step_amp, hal)?;
+            }
+            for _ in 0..40 {
+                if stop.load(Ordering::SeqCst) { break; }
+                emit("step_center", kp, center, hal)?;
+            }
+        }
+
+        // Phase 3: Linear chirp 0.5 -> 2.5 Hz over 3.0 s (600 ticks @ 200 Hz) at kp=145
+        for k in 0..600 {
+            if stop.load(Ordering::SeqCst) { break; }
+            let t = (k as f64) * 0.005;
+            let phi = std::f64::consts::TAU * (0.5 * t + (1.0 / 3.0) * t * t);
+            let tgt_j = center + step_amp * phi.sin();
+            emit("chirp_145", 145, tgt_j, hal)?;
+        }
+        for _ in 0..30 {
+            if stop.load(Ordering::SeqCst) { break; }
+            emit("post_chirp", 145, center, hal)?;
+        }
+        writer.flush()?;
+    }
+
+    done.store(true, Ordering::SeqCst);
+    writer.flush()?;
+    println!("[sysid] completed -> {}", out_path.display());
+    Ok(())
+}
+
+fn run_imu_log(
+    hal: &mut RealHandHal,
+    out_path: &PathBuf,
+    duration_s: f64,
+    hz: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    hal.set_torque(false)?;
+    let hz = hz.clamp(10, 300);
+    let period = Duration::from_secs_f64(1.0 / f64::from(hz));
+    let total_dur = Duration::from_secs_f64(duration_s.clamp(1.0, 120.0));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
+    spawn_estop_monitors(Arc::clone(&stop), Arc::clone(&done));
+
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::File::create(out_path)?;
+    let mut writer = io::BufWriter::new(file);
+    writeln!(writer, "t_s,gx,gy,gz,wx,wy,wz,rtt_us")?;
+
+    println!(
+        "[imu-log] torque OFF | capturing {:.1} s @ {} Hz -> {}",
+        total_dur.as_secs_f64(),
+        hz,
+        out_path.display()
+    );
+
+    let t_start = Instant::now();
+    let mut next_deadline = t_start + period;
+    let mut count = 0usize;
+
+    while t_start.elapsed() < total_dur && !stop.load(Ordering::Acquire) {
+        let f = hal.read_passive_frame()?;
+        let t_s = t_start.elapsed().as_secs_f64();
+        let g = f.projected_gravity_body;
+        let w = f.imu_ang_vel_rad_s;
+        let rtt = hal.last_rtt_us();
+        writeln!(
+            writer,
+            "{t_s:.5},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{rtt}",
+            g[0], g[1], g[2], w[0], w[1], w[2]
+        )?;
+        count += 1;
+
+        let now = Instant::now();
+        if next_deadline > now {
+            std::thread::sleep(next_deadline - now);
+            next_deadline += period;
+        } else {
+            next_deadline = now + period;
+        }
+    }
+
+    done.store(true, Ordering::Release);
+    writer.flush()?;
+    println!(
+        "[imu-log] completed ({count} samples in {:.2} s) -> {}",
+        t_start.elapsed().as_secs_f64(),
+        out_path.display()
+    );
+    Ok(())
 }
 
 #[cfg(test)]
