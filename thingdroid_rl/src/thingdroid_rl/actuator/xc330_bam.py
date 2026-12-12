@@ -30,42 +30,57 @@ from bam.testbench import Pendulum, Testbench
 
 XC330_PARAMS_DIR = Path(__file__).resolve().parent / "params"
 # Stage 1 provisional profile calibrated to datasheet 2-point spec (0.92 N*m @ 0.80 A, 65 RPM @ 11.1 V)
-# using XL330 m6 gearbox friction structure until Stage 2 Rhoban BAM pendulum SysID (`xc330_t288_t.json`).
+# using XL330 m6 gearbox friction structure.
 XC330_PROVISIONAL_JSON = XC330_PARAMS_DIR / "xc330_provisional.json"
+# Stage 2 in-situ 200 Hz SysID profile fitted against real Allegro Hand V6 (20 joints, kd=0..2000, 0.40/0.80 A).
+XC330_IN_SITU_JSON = XC330_PARAMS_DIR / "xc330_in_situ.json"
 
-# XC330-T288-T Control Table Address 84 formula is K_PP = P_gain / 128 (confirmed by
-# ROBOTIS e-Manual and offline CSV SysID against real_standing_dump.csv, unlike XL330's 256).
+# XC330-T288-T Control Table formulas (confirmed by ROBOTIS e-Manual and 200 Hz In-Situ SysID):
+# - Address 84: K_PP = P_gain / 128
+# - Address 80: K_PD = D_gain / 16 at 1000 Hz internal loop (dt_fw = 0.001 s)
 XC330_KP_DIVISOR = 128
+XC330_KD_DIVISOR = 16
+XC330_FW_LOOP_DT = 0.001
 XC330_DEFAULT_ERROR_GAIN = (XL330_ENCODER_COUNTS_PER_REV / (2.0 * np.pi)) / (
     XC330_KP_DIVISOR * XL330_PWM_LIMIT
 )
+XC330_DEFAULT_KD_GAIN = (XC330_KP_DIVISOR / XC330_KD_DIVISOR) * XC330_FW_LOOP_DT * XC330_DEFAULT_ERROR_GAIN
 
 
 class XC330T288Actuator(XL330Actuator):
     """DYNAMIXEL XC330-T288-T (11.1 V, 0.92 N*m, 0.80 A stall, 65 RPM, 288.35:1) in OpMode 5.
 
-    Enforces phase-current limiting ``|I_phase| <= I_lim`` (OpMode 5 Current-Based
-    Position Control, P-only ``Ki=0, Kd=0``):
+    Models OpMode 5 (Current-Based Position Control, PD: ``Ki=0``, explicit ``kp``, ``kd``)
+    where the inner current loop cancels motor back-EMF up to the supply voltage rail
+    ``|V_applied| <= V_in * max_pwm`` while clamping phase current ``|I_cmd| <= I_lim``:
 
     .. math::
 
-        \\frac{k_t \\dot{q} - R I_{\\text{lim}}}{v_{\\text{in}}}
-        \\le \\text{duty} \\le
-        \\frac{k_t \\dot{q} + R I_{\\text{lim}}}{v_{\\text{in}}}
+        I_{\\text{cmd}} = \\text{clamp}\\!\\left(
+            \\frac{V_{\\text{in}}}{R}\\bigl(k_p g_p (q_{\\text{tgt}} - q) - k_d g_d \\dot{q}\\bigr),
+            -I_{\\text{lim}}, I_{\\text{lim}}
+        \\right)
+
+        V_{\\text{applied}} = \\text{clamp}\\!\\left(
+            k_t \\dot{q} + R I_{\\text{cmd}},\\;
+            -V_{\\text{in}} \\text{max\\_pwm},\\; +V_{\\text{in}} \\text{max\\_pwm}
+        \\right)
     """
 
     def __init__(self, testbench_class: type[Testbench] = Pendulum) -> None:
         super().__init__(testbench_class)
         self.vin = 11.1
-        self.kp = 400.0
+        self.kp = 250.0
+        self.kd = 800.0
         self.error_gain = XC330_DEFAULT_ERROR_GAIN
+        self.kd_gain = XC330_DEFAULT_KD_GAIN
         self.max_pwm = 1.0
         self.current_limit: Any = None
 
     def initialize(self) -> None:
         super().initialize()
         # Electromechanical ranges covering Stage 1 provisional & Stage 2 SysID fitting.
-        # Stage 1 nominal: kt=1.520 (effective pre-gearbox constant matching 0.92 N*m & 65 RPM
+        # Nominal: kt=1.520 (effective pre-gearbox constant matching 0.92 N*m & 65 RPM
         # under m6 load_friction_motor=0.228), R=11.1/0.80=13.875 Ohm, I_lim=0.80 A.
         self.model.kt = Parameter(1.520, 0.5, 2.5)
         self.model.R = Parameter(13.875, 5.0, 25.0)
@@ -73,21 +88,17 @@ class XC330T288Actuator(XL330Actuator):
         self.model.current_limit = Parameter(0.80, 0.2, 1.5)
 
     def compute_control(self, q_target: Any, q: Any, dq: Any, dt: float) -> Any:
-        duty_cycle = (q_target - q) * self.kp * self.error_gain
+        u_pd = (q_target - q) * self.kp * self.error_gain - dq * self.kd * self.kd_gain
 
         kt = self.model.kt.value
         R = self.model.R.value
         back_emf = kt * dq
         i_lim = self.current_limit if self.current_limit is not None else self.model.current_limit.value
-        i_drop = R * i_lim
-        duty_cycle = self.backend.clamp(
-            duty_cycle,
-            (back_emf - i_drop) / self.vin,
-            (back_emf + i_drop) / self.vin,
-        )
-        duty_cycle = self.backend.clamp(duty_cycle, -self.max_pwm, self.max_pwm)
-        self.duty_cycle = duty_cycle
-        return self.vin * duty_cycle
+        i_cmd = self.backend.clamp((self.vin / R) * u_pd, -i_lim, i_lim)
+        v_rail = self.vin * self.max_pwm
+        v_applied = self.backend.clamp(back_emf + R * i_cmd, -v_rail, v_rail)
+        self.duty_cycle = v_applied / self.vin
+        return v_applied
 
 
 def register_xc330_actuator() -> None:
@@ -126,6 +137,10 @@ class XC330BamActuator(BamActuator):
         self._base_current_limit = float(self._bam_model.current_limit.value)
         if cfg.error_gain is not None:
             self._bam_model.actuator.error_gain = float(cfg.error_gain)
+        if cfg.kd_fw is not None:
+            self._bam_model.actuator.kd = float(cfg.kd_fw)
+        if cfg.kd_gain is not None:
+            self._bam_model.actuator.kd_gain = float(cfg.kd_gain)
 
     def edit_spec(self, spec: Any, joint_names: list[str]) -> None:
         """Convert XML position actuators to BAM torque actuators without stale rad/0.92 clipping."""
@@ -184,10 +199,12 @@ class XC330BamActuator(BamActuator):
 
 @dataclass(kw_only=True)
 class XC330BamActuatorCfg(BamActuatorCfg):
-    """Configuration for `XC330BamActuator` with explicit `max_current` and `error_gain`."""
+    """Configuration for `XC330BamActuator` with explicit OpMode 5 PD (`kd_fw`, `max_current`)."""
 
     max_current: float | None = None
     error_gain: float | None = None
+    kd_fw: float | None = None
+    kd_gain: float | None = None
 
     def build(self, entity: Any, target_ids: Any, target_names: Any) -> XC330BamActuator:
         return XC330BamActuator(self, entity, target_ids, target_names)

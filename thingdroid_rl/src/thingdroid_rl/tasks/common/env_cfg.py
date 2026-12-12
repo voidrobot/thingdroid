@@ -76,11 +76,11 @@ class DomainRandomizationCfg:
     com_init_range: float = 0.003
     com_fixed_range: float = 0.008
     foot_friction_range: tuple[float, float] = (0.7, 1.2)
-    bam_friction_scale_range: tuple[float, float] = (0.05, 1.50)
-    armature_scale_range: tuple[float, float] = (0.30, 1.50)
-    bam_kp_scale_range: tuple[float, float] = (0.75, 1.30)
-    bam_kd_scale_range: tuple[float, float] = (0.25, 1.15)
-    bam_current_limit_scale_range: tuple[float, float] = (0.80, 1.25)
+    bam_friction_scale_range: tuple[float, float] = (0.45, 2.50)
+    armature_scale_range: tuple[float, float] = (0.50, 1.50)
+    bam_kp_scale_range: tuple[float, float] = (0.75, 1.25)
+    bam_kd_scale_range: tuple[float, float] = (0.65, 1.35)
+    bam_current_limit_scale_range: tuple[float, float] = (0.70, 1.15)
 
 
 def make_thingdroid_sensors() -> tuple[ContactSensorCfg | TerrainHeightSensorCfg, ...]:

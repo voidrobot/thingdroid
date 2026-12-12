@@ -32,9 +32,11 @@ from zenoh_common import (
 )
 
 VIN = 11.1
-# Matches `XC330_DEFAULT_ERROR_GAIN` in `thingdroid_rl/actuator/xc330_bam.py`
-# (`XL330_ENCODER_COUNTS_PER_REV / (2*pi) / (XC330_KP_DIVISOR=128 * XL330_PWM_LIMIT=885)`).
+# Matches `XC330_DEFAULT_ERROR_GAIN` & `XC330_DEFAULT_KD_GAIN` in `thingdroid_rl/actuator/xc330_bam.py`:
+# - K_PP = P_gain / 128 (`XL330_PWM_LIMIT = 885`)
+# - K_PD = D_gain / 16 at 1000 Hz internal loop (`dt_fw = 0.001 s`)
 ERROR_GAIN = (4096.0 / (2.0 * math.pi)) / (128.0 * 885.0)
+KD_GAIN = (128.0 / 16.0) * 0.001 * ERROR_GAIN
 SIM_DT = 0.005
 DECIMATION = 4
 
@@ -162,16 +164,21 @@ class MuJoCoSimNode:
             mujoco.mj_forward(self.model, self.data)
 
     def _compute_opmode5_torque(
-        self, q_target: np.ndarray, q: np.ndarray, dq: np.ndarray, kp: float, max_current_a: float
+        self,
+        q_target: np.ndarray,
+        q: np.ndarray,
+        dq: np.ndarray,
+        kp: float,
+        kd: float,
+        max_current_a: float,
     ) -> np.ndarray:
-        duty = (q_target - q) * kp * ERROR_GAIN
+        u_pd = (q_target - q) * kp * ERROR_GAIN - dq * kd * KD_GAIN
         back_emf = self.bam.kt * dq
-        i_drop = self.bam.r_ohm * max_current_a
-        duty = np.clip(duty, (back_emf - i_drop) / VIN, (back_emf + i_drop) / VIN)
-        duty = np.clip(duty, -1.0, 1.0)
+        i_cmd = np.clip((VIN / self.bam.r_ohm) * u_pd, -max_current_a, max_current_a)
+        v_applied = np.clip(back_emf + self.bam.r_ohm * i_cmd, -VIN, VIN)
         force_limit = self.bam.force_limit_nm
         raw_torque = np.clip(
-            self.bam.kt * (VIN * duty - back_emf) / self.bam.r_ohm,
+            self.bam.kt * (v_applied - back_emf) / self.bam.r_ohm,
             -force_limit,
             force_limit,
         )
@@ -186,7 +193,14 @@ class MuJoCoSimNode:
         )
         return raw_torque
 
-    def step(self, targets: list[float], kp: int, max_current_a: float, torque_enabled: bool) -> dict:
+    def step(
+        self,
+        targets: list[float],
+        kp: int,
+        kd: int,
+        max_current_a: float,
+        torque_enabled: bool,
+    ) -> dict:
         q_target = np.asarray(targets, dtype=np.float64)
         with self.lock:
             for _ in range(DECIMATION):
@@ -196,7 +210,7 @@ class MuJoCoSimNode:
                     q = self.data.qpos[7:27]
                     dq = self.data.qvel[6:26]
                     self.data.ctrl[:] = self._compute_opmode5_torque(
-                        delayed_target, q, dq, float(kp), float(max_current_a)
+                        delayed_target, q, dq, float(kp), float(kd), float(max_current_a)
                     )
                 else:
                     self.model.dof_frictionloss[6:] = self.bam.friction_base
@@ -237,7 +251,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--bam-json",
-        default="thingdroid/thingdroid_rl/src/thingdroid_rl/actuator/params/xc330_provisional.json",
+        default="thingdroid/thingdroid_rl/src/thingdroid_rl/actuator/params/xc330_in_situ.json",
     )
     args = parser.parse_args()
 
@@ -268,7 +282,8 @@ def main() -> None:
             req = json.loads(bytes(query.payload).decode("utf-8"))
             resp = sim.step(
                 req["target_positions_rad"],
-                int(req.get("position_p_gain", 600)),
+                int(req.get("position_p_gain", 250)),
+                int(req.get("position_d_gain", 800)),
                 float(req.get("max_current_a", 0.80)),
                 bool(req.get("torque_enabled", False)),
             )

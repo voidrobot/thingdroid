@@ -6,13 +6,12 @@ default_locomotion_mode = "thing"
 auto_recover = true
 control_hz = 50
 
-# OpMode 5 (P-only: Ki=0, Kd=0, fixed Kp and current limit)
-# Capped at 0.40 A/joint (max 8.0 A @ 11.1 V across 20 joints) for 120 W (24 V, 5 A) PSU safety.
-# kp = 110 is the empirically verified zero-oscillation sweet spot for Recovering (action_scale=1.5).
-# walking_kp = 180 provides stiffer single-leg stance support in Walking (action_scale=0.5).
-kp = 110
-walking_kp = 145
-max_current_a = 0.40
+# OpMode 5 PD (Ki=0, fixed Kp, Kd, and current limit)
+# Matched 1:1 to 200 Hz In-Situ SysID (`xc330_in_situ.json`) & fine-tuned checkpoints:
+# kp = 250, position_d_gain = 950, max_current_a = 0.80 A (soft-started from 0.20 A over 200 ms).
+kp = 250
+walking_kp = 350
+max_current_a = 0.80
 walking_max_current_a = 0.80
 
 # Safety watchdogs (seconds)
@@ -41,7 +40,7 @@ mgmt_port = 5000
 timeout_ms = 50
 init_timeout_ms = 1500
 pacing_enabled = false
-position_d_gain = 0
+position_d_gain = 950
 skip_mgmt_init = false
 enable_telemetry_broadcast = false
 imu_axis_map = ["+x", "+y", "+z"]

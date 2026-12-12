@@ -9,7 +9,7 @@ import mujoco
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
 from mjlab.utils.spec_config import CollisionCfg
 
-from thingdroid_rl.actuator import XC330_PROVISIONAL_JSON, XC330BamActuatorCfg
+from thingdroid_rl.actuator import XC330_IN_SITU_JSON, XC330_PROVISIONAL_JSON, XC330BamActuatorCfg
 
 _ROBOT_DIR = Path(__file__).resolve().parent / "allegro_v6"
 THINGDROID_RIGHT_XML = _ROBOT_DIR / "thingdroid_right.xml"
@@ -106,26 +106,29 @@ RECOVERY_COLLISION = CollisionCfg(
 def make_xc330_actuator_cfg(
     *,
     play: bool = False,
-    json_path: Path | str = XC330_PROVISIONAL_JSON,
-    kp_fw: float = 145.0,
-    max_current: float = 0.40,
+    json_path: Path | str = XC330_IN_SITU_JSON,
+    kp_fw: float = 250.0,
+    kd_fw: float = 800.0,
+    max_current: float = 0.80,
 ) -> XC330BamActuatorCfg:
     """Create XC330-T288-T BAM actuator config (DR disabled in `play=True`).
 
-    Centered on the verified real-hand walking sweet spot (`kp_fw=145`,
-    `max_current=0.40 A` at `XC330_KP_DIVISOR=128`) with delay DR (`1..4` sim steps = `5..20 ms`).
+    Centered on the 200 Hz In-Situ SysID verified operating point (`kp_fw=250`,
+    `kd_fw=800`, `max_current=0.80 A`, `delay=15 ms` = 3 substeps) with
+    delay DR (`2..4` sim steps = `10..20 ms`).
     """
     return XC330BamActuatorCfg(
         json_path=str(json_path),
         target_names_expr=(ALL_JOINTS_PATTERN,),
         vin=11.1,
         kp_fw=kp_fw,
+        kd_fw=kd_fw,
         max_current=max_current,
         vin_range=None if play else (10.5, 11.8),
         vin_drop_gain_range=None if play else (0.0, 0.25),
         vin_min=9.5,
-        delay_min_lag=2 if play else 1,
-        delay_max_lag=2 if play else 4,
+        delay_min_lag=3 if play else 2,
+        delay_max_lag=3 if play else 4,
         delay_update_period=4,
     )
 
@@ -134,7 +137,7 @@ def make_thingdroid_robot_cfg(
     *,
     collision: CollisionCfg = FIVE_FINGER_COLLISION,
     play: bool = False,
-    json_path: Path | str = XC330_PROVISIONAL_JSON,
+    json_path: Path | str = XC330_IN_SITU_JSON,
     init_state: EntityCfg.InitialStateCfg = HOME_FRAME,
 ) -> EntityCfg:
     """Create a fresh ThingDroid robot EntityCfg (avoids mutating shared module singletons)."""

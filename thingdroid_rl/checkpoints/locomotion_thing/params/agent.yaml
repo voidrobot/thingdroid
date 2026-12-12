@@ -8,13 +8,13 @@ obs_groups:
   - critic
 save_interval: 200
 experiment_name: thingdroid_thing
-run_name: wide_dr_kp145_1hz
+run_name: in_situ_opmode5_pd
 logger: tensorboard
 wandb_project: mjlab
 wandb_tags: !!python/tuple []
 resume: true
 load_run: warm_start_base
-load_checkpoint: model_1199.pt
+load_checkpoint: model_999.pt
 clip_actions: null
 upload_model: true
 class_name: OnPolicyRunner

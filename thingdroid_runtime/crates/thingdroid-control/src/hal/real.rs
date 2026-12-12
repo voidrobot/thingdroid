@@ -594,10 +594,19 @@ impl RealHandHal {
         let raw_gravity = quat_wxyz_to_projected_gravity(res.imu_quat_wxyz)?;
         let projected_gravity_body = self.axis_map.apply(raw_gravity);
         let imu_ang_vel_rad_s = self.axis_map.apply(res.imu_gyro_rad_s);
-        let fault_flags = pack_hardware_fault(
+        let raw_fault_flags = pack_hardware_fault(
             res.fault_flags,
             res.joint_status.0 & JointStatusBitmask::ERROR_MASK,
         );
+        // Mirror `check_feedback_health` debounce so a single transient UART comm glitch
+        // (bits 4..8 only) does not immediately latch FSM Fault before reaching threshold.
+        let fault_flags = if is_transient_uart_comm_only(res.fault_flags, res.joint_status.0)
+            && self.consecutive_comm_errors < UART_COMM_DEBOUNCE_TICKS
+        {
+            0
+        } else {
+            raw_fault_flags
+        };
 
         let frame = SensorFrame {
             joint_positions_rad: positions,
