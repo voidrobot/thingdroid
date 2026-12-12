@@ -596,13 +596,16 @@ fn run_passive(hal: &mut RealHandHal, samples: usize, hz: u32) -> Result<(), Box
         prev_q = Some(frame.joint_positions_rad);
 
         println!(
-            "--- sample={} | RTT={} us | fault=0x{:08X} | grav=[{:+.3},{:+.3},{:+.3}] ---",
+            "--- sample={} | RTT={} us | fault=0x{:08X} | grav=[{:+.3},{:+.3},{:+.3}] | gyro=[{:+.3},{:+.3},{:+.3}] rad/s ---",
             count + 1,
             rtt_us,
             frame.fault_flags,
             frame.projected_gravity_body[0],
             frame.projected_gravity_body[1],
             frame.projected_gravity_body[2],
+            frame.imu_ang_vel_rad_s[0],
+            frame.imu_ang_vel_rad_s[1],
+            frame.imu_ang_vel_rad_s[2],
         );
         for i in 0..NUM_JOINTS {
             let q = frame.joint_positions_rad[i];

@@ -552,9 +552,8 @@ impl RealHandHal {
     ) -> Result<SensorFrame, HalError> {
         let positions = self.apply_joint_forward(res.positions_rad);
 
-        // Compute clean 50 Hz finite-difference velocities on the fresh sensor sample,
-        // then deliver 1-step lagged velocities `dq[t - 1]` to match the RL training contract.
-        let lagged_velocities = self.prev_velocities_rad_s;
+        // Compute fresh 50 Hz finite-difference velocities directly (no extra artificial 1-tick lag,
+        // since FastMotion `step_full()` feedback and backward finite difference already carry ~1.5-tick phase lag).
         let mut current_velocities = [0.0; NUM_JOINTS];
         if let Some(prev_at) = self.prev_sample_at {
             let dt = sample_at.saturating_duration_since(prev_at).as_secs_f64();
@@ -578,7 +577,7 @@ impl RealHandHal {
 
         let frame = SensorFrame {
             joint_positions_rad: positions,
-            joint_velocities_rad_s: lagged_velocities,
+            joint_velocities_rad_s: current_velocities,
             imu_ang_vel_rad_s,
             projected_gravity_body,
             fault_flags,
@@ -1207,12 +1206,12 @@ mod tests {
                     assert_eq!(st.last_kd, [0; NUM_JOINTS]);
                 }
 
-                // Step 1: torque OFF -> goal_cur must be 0 mA, PID not resent, lagged vel = 0
+                // Step 1: torque OFF -> goal_cur must be 0 mA, PID not resent, fresh finite-diff vel > 0
                 let limp = ActuatorCmd::limp([0.1; NUM_JOINTS], 600, 0.80);
                 let s1 = hal.step(&limp).expect("step 1");
                 assert_eq!(srv.state.lock().unwrap().last_goal_cur, [0; NUM_JOINTS]);
                 assert_eq!(srv.state.lock().unwrap().pid_writes, 1);
-                assert_eq!(s1.joint_velocities_rad_s, [0.0; NUM_JOINTS]);
+                assert!(s1.joint_velocities_rad_s[0] > 0.0);
                 assert!((s1.projected_gravity_body[2] + 1.0).abs() < 1e-6);
                 assert!(s1.is_finite());
 

@@ -7,8 +7,9 @@ auto_recover = true
 control_hz = 50
 
 # OpMode 5 (P-only: Ki=0, Kd=0, fixed Kp and current limit)
-kp = 600
-max_current_a = 0.80
+# Capped at 0.40 A/joint (max 8.0 A @ 11.1 V across 20 joints) for 120 W (24 V, 5 A) PSU safety.
+kp = 250
+max_current_a = 0.40
 
 # Safety watchdogs (seconds)
 cmd_vel_timeout_s = 0.50
@@ -35,7 +36,7 @@ motion_port = 502
 mgmt_port = 5000
 timeout_ms = 50
 init_timeout_ms = 1500
-pacing_enabled = true
+pacing_enabled = false
 skip_mgmt_init = false
 enable_telemetry_broadcast = false
 imu_axis_map = ["+x", "+y", "+z"]

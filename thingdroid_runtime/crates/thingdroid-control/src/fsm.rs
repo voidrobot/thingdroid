@@ -24,6 +24,8 @@ pub const HANDOFF_ANG_VEL_MAX: f64 = 0.50;
 pub const HANDOFF_DQ_RMS_MAX: f64 = 0.35;
 pub const UPRIGHT_STAND_COS_MIN: f64 = 0.90;
 pub const UPRIGHT_STAND_QRMS_MAX: f64 = 0.45;
+pub const TORQUE_SOFT_START_MIN_CURRENT_A: f64 = 0.20;
+pub const TORQUE_SOFT_START_DURATION_S: f64 = 0.50;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FaultReason {
@@ -111,6 +113,8 @@ pub struct StateMachine {
     last_finite_q: [f64; NUM_JOINTS],
     ever_saw_falld: bool,
     boot_elapsed_s: f64,
+    torque_ramp_elapsed_s: f64,
+    prev_recovery_target: Option<[f64; NUM_JOINTS]>,
 }
 
 struct TickCtx<'a> {
@@ -132,6 +136,8 @@ impl StateMachine {
             last_finite_q: FLAT_PALM_Q,
             ever_saw_falld: false,
             boot_elapsed_s: 0.0,
+            torque_ramp_elapsed_s: 0.0,
+            prev_recovery_target: None,
         }
     }
 
@@ -177,14 +183,30 @@ impl StateMachine {
     pub fn enter_fault(&mut self, reason: FaultReason) {
         let mode = self.locomotion_mode();
         self.last_action = [0.0; NUM_JOINTS];
+        self.torque_ramp_elapsed_s = 0.0;
         self.state = RobotState::Fault { mode, reason };
     }
 
     pub fn clear_fault_to_idle(&mut self) {
         if let RobotState::Fault { mode, .. } = self.state {
             self.last_action = [0.0; NUM_JOINTS];
+            self.torque_ramp_elapsed_s = 0.0;
             self.state = RobotState::IdleLimp { mode };
         }
+    }
+
+    fn apply_torque_soft_start(&mut self, mut cmd: ActuatorCmd, dt_s: f64) -> ActuatorCmd {
+        if !cmd.torque_enabled {
+            self.torque_ramp_elapsed_s = 0.0;
+            self.prev_recovery_target = None;
+            return cmd;
+        }
+        let start_a = TORQUE_SOFT_START_MIN_CURRENT_A.min(cmd.max_current_a);
+        let alpha = (self.torque_ramp_elapsed_s / TORQUE_SOFT_START_DURATION_S).clamp(0.0, 1.0);
+        cmd.max_current_a = start_a + (cmd.max_current_a - start_a) * alpha;
+        self.torque_ramp_elapsed_s =
+            (self.torque_ramp_elapsed_s + dt_s.max(0.0)).min(TORQUE_SOFT_START_DURATION_S);
+        cmd
     }
 
     fn limp_cmd(&self, q: [f64; NUM_JOINTS]) -> ActuatorCmd {
@@ -387,9 +409,11 @@ impl StateMachine {
             && gyro_norm <= HANDOFF_ANG_VEL_MAX
             && dq_rms <= HANDOFF_DQ_RMS_MAX;
         let next_hold = if settled { hold_s + ctx.dt_s } else { 0.0 };
+        let should_log = elapsed_s == 0.0 || (elapsed_s * 2.0).floor() != (next_t * 2.0).floor();
 
         if next_hold >= RECOVERY_SETTLE_HOLD_S {
             self.last_action = [0.0; NUM_JOINTS];
+            self.prev_recovery_target = None;
             self.state = RobotState::Walking {
                 mode,
                 phase_rad: 0.0,
@@ -400,6 +424,7 @@ impl StateMachine {
 
         if next_t >= RECOVERY_TIMEOUT_S {
             let next_attempts = attempts + 1;
+            self.prev_recovery_target = None;
             if next_attempts >= RECOVERY_MAX_ATTEMPTS {
                 self.enter_fault(FaultReason::RecoveryFailed);
             } else {
@@ -415,6 +440,52 @@ impl StateMachine {
 
         match policies.infer_recovery(mode, ctx.sensors, &self.last_action) {
             Ok((action, targets)) => {
+                let (cmd_dq_rms, max_cmd_dq) = if let Some(prev) = self.prev_recovery_target
+                    && ctx.dt_s > 1e-6
+                {
+                    let mut sum_sq = 0.0;
+                    let mut max_v = 0.0f64;
+                    for i in 0..NUM_JOINTS {
+                        let v = (targets[i] - prev[i]) / ctx.dt_s;
+                        sum_sq += v * v;
+                        max_v = max_v.max(v.abs());
+                    }
+                    ((sum_sq / NUM_JOINTS as f64).sqrt(), max_v)
+                } else {
+                    (0.0, 0.0)
+                };
+                self.prev_recovery_target = Some(targets);
+
+                if should_log {
+                    let (max_dq_joint, max_dq) = ctx
+                        .sensors
+                        .joint_velocities_rad_s
+                        .iter()
+                        .enumerate()
+                        .fold((0usize, 0.0f64), |(best_i, best_v), (i, &v)| {
+                            if v.abs() > best_v {
+                                (i, v.abs())
+                            } else {
+                                (best_i, best_v)
+                            }
+                        });
+                    tracing::info!(
+                        elapsed_s = format_args!("{next_t:.2}"),
+                        cos_g = format_args!("{cos_g:.3}"),
+                        q_rms = format_args!("{q_rms:.3}"),
+                        gyro_norm = format_args!("{gyro_norm:.3}"),
+                        dq_rms = format_args!("{dq_rms:.3}"),
+                        max_dq_joint,
+                        max_dq = format_args!("{max_dq:.2}"),
+                        cmd_dq_rms = format_args!("{cmd_dq_rms:.3}"),
+                        max_cmd_dq = format_args!("{max_cmd_dq:.2}"),
+                        fallen = ctx.fall.fallen,
+                        settled,
+                        hold_s = format_args!("{next_hold:.2}"),
+                        "recovery telemetry"
+                    );
+                }
+
                 self.last_action = action;
                 self.state = RobotState::Recovering {
                     mode,
@@ -444,6 +515,19 @@ impl StateMachine {
         policies: &mut dyn PolicyEvaluator,
     ) -> ActuatorCmd {
         let dt_s = dt.as_secs_f64();
+        let cmd = self.tick_inner(dt_s, sensors, cmd_vel, mode_cmd, fall_status, policies);
+        self.apply_torque_soft_start(cmd, dt_s)
+    }
+
+    fn tick_inner(
+        &mut self,
+        dt_s: f64,
+        sensors: &SensorFrame,
+        cmd_vel: CmdVel,
+        mode_cmd: Option<ModeCommand>,
+        fall_status: Option<FallStatus>,
+        policies: &mut dyn PolicyEvaluator,
+    ) -> ActuatorCmd {
         self.boot_elapsed_s += dt_s;
         if fall_status.is_some() {
             self.ever_saw_falld = true;
@@ -1497,5 +1581,69 @@ mod tests {
         // [0.0, 0.0, -3.0] -> 3.0 (kills z*z -> z+z mutant where 2*2 == 2+2)
         assert!((vec3_norm([0.0, 0.0, 3.0]) - 3.0).abs() < 1e-9);
         assert!((vec3_norm([0.0, 0.0, -3.0]) - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_torque_soft_start_ramps_and_resets_on_limp() {
+        let cfg = FsmConfig {
+            max_current_a: 0.40,
+            ..FsmConfig::default()
+        };
+        let mut fsm = StateMachine::new(cfg);
+        let mut policy = ZeroPolicyEvaluator;
+        let sensors = upright_thing();
+        let dt = Duration::from_millis(50);
+
+        // Transition IdleLimp -> StandingUp (still limp on transition tick).
+        let cmd0 = fsm.tick(
+            dt,
+            &sensors,
+            CmdVel::default(),
+            Some(ModeCommand::Stand),
+            ok_fall(),
+            &mut policy,
+        );
+        assert!(!cmd0.torque_enabled);
+
+        // First active tick starts at TORQUE_SOFT_START_MIN_CURRENT_A (0.20 A).
+        let cmd1 = fsm.tick(dt, &sensors, CmdVel::default(), None, ok_fall(), &mut policy);
+        assert!(cmd1.torque_enabled);
+        assert!((cmd1.max_current_a - 0.20).abs() < 1e-9);
+
+        // Advance 5 ticks (0.25 s elapsed -> halfway to 0.40 A = 0.30 A).
+        let mut cmd_mid = cmd1;
+        for _ in 0..5 {
+            cmd_mid = fsm.tick(dt, &sensors, CmdVel::default(), None, ok_fall(), &mut policy);
+        }
+        assert!((cmd_mid.max_current_a - 0.30).abs() < 1e-9);
+
+        // Advance another 5 ticks (0.50 s elapsed -> reaches full 0.40 A).
+        let mut cmd_full = cmd_mid;
+        for _ in 0..5 {
+            cmd_full = fsm.tick(dt, &sensors, CmdVel::default(), None, ok_fall(), &mut policy);
+        }
+        assert!((cmd_full.max_current_a - 0.40).abs() < 1e-9);
+
+        // Limp resets the soft-start ramp so re-enabling torque starts at 0.20 A again.
+        let cmd_limp = fsm.tick(
+            dt,
+            &sensors,
+            CmdVel::default(),
+            Some(ModeCommand::Limp),
+            ok_fall(),
+            &mut policy,
+        );
+        assert!(!cmd_limp.torque_enabled);
+        let _ = fsm.tick(
+            dt,
+            &sensors,
+            CmdVel::default(),
+            Some(ModeCommand::Stand),
+            ok_fall(),
+            &mut policy,
+        );
+        let cmd_re = fsm.tick(dt, &sensors, CmdVel::default(), None, ok_fall(), &mut policy);
+        assert!(cmd_re.torque_enabled);
+        assert!((cmd_re.max_current_a - 0.20).abs() < 1e-9);
     }
 }
