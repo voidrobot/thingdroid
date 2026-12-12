@@ -2,8 +2,8 @@
 """MuJoCo Simulator Node for `thingdroid_runtime` (Zenoh HAL RPC backend).
 
 Implements `td/hal/hello` and `td/hal/step` (50 Hz = 4 x 0.005s substeps) using
-ThingDroid's canonical `scene.xml` and XC330-T288-T OpMode 5 electromechanical model
-loaded directly from `xc330_provisional.json` (SSOT).
+ThingDroid's canonical `scene.xml` and XC330-T288-T OpMode 5 PD electromechanical model
+loaded directly from `xc330_in_situ.json` (SSOT).
 Spawns in the canonical flat palm-down pose (all fingers spread at q = 0, z = 0.055 m).
 """
 
@@ -283,7 +283,7 @@ def main() -> None:
             resp = sim.step(
                 req["target_positions_rad"],
                 int(req.get("position_p_gain", 250)),
-                int(req.get("position_d_gain", 800)),
+                int(req.get("position_d_gain", 950)),
                 float(req.get("max_current_a", 0.80)),
                 bool(req.get("torque_enabled", False)),
             )

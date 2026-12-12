@@ -34,6 +34,10 @@ pub struct PolicyPaths {
     pub recovery_thing: PathBuf,
 }
 
+fn default_kd() -> u16 {
+    950
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct RuntimeConfig {
     #[serde(default)]
@@ -44,6 +48,8 @@ pub struct RuntimeConfig {
     pub kp: u16,
     #[serde(default)]
     pub walking_kp: Option<u16>,
+    #[serde(default = "default_kd")]
+    pub kd: u16,
     pub max_current_a: f64,
     #[serde(default)]
     pub walking_max_current_a: Option<f64>,

@@ -66,7 +66,7 @@ pub struct SensorTelemetry {
     pub locomotion_mode: LocomotionMode,
     /// Measured 20-DOF joint angles (`rad`, canonical Thumb/Index/Middle/Ring/Pinky order).
     pub joint_positions_rad: [f64; NUM_JOINTS],
-    /// Measured 20-DOF joint angular velocities (`rad/s`, 1-step lagged `dq[t - 1]`).
+    /// Measured 20-DOF joint angular velocities (`rad/s`; 50 Hz finite-diff on real hand, 1-step lagged in MuJoCo sim).
     pub joint_velocities_rad_s: [f64; NUM_JOINTS],
     /// 3-axis body/IMU angular velocity `[wx, wy, wz]` (`rad/s`, local body frame).
     pub imu_ang_vel_rad_s: [f64; 3],
@@ -115,8 +115,11 @@ pub struct HalHelloResp {
 pub struct HalStepReq {
     /// 20-DOF target joint angles (`rad`, OpMode 5 position target).
     pub target_positions_rad: [f64; NUM_JOINTS],
-    /// Raw DYNAMIXEL `Position P Gain` register value (`u16`, `0..=16383`, P-only `Ki = 0, Kd = 0`).
+    /// Raw DYNAMIXEL `Position P Gain` register value (`u16`, `0..=16383`, OpMode 5 PD `Ki = 0`).
     pub position_p_gain: u16,
+    /// Raw DYNAMIXEL `Position D Gain` register value (`u16`, `0..=16383`, nominal `950`).
+    #[serde(default)]
+    pub position_d_gain: u16,
     /// Phase current ceiling (`A`, nominal `0.80 A`).
     pub max_current_a: f64,
     /// Motor torque enable flag (`false` = zero-torque limp).
@@ -128,7 +131,7 @@ pub struct HalStepReq {
 pub struct HalStepResp {
     /// Measured 20-DOF joint angles (`rad`).
     pub joint_positions_rad: [f64; NUM_JOINTS],
-    /// Measured 20-DOF joint angular velocities (`rad/s`, 1-step lagged `dq[t - 1]`).
+    /// Measured 20-DOF joint angular velocities (`rad/s`; 50 Hz finite-diff on real hand, 1-step lagged in MuJoCo sim).
     pub joint_velocities_rad_s: [f64; NUM_JOINTS],
     /// 3-axis body/IMU angular velocity `[wx, wy, wz]` (`rad/s`, local body frame).
     pub imu_ang_vel_rad_s: [f64; 3],
@@ -277,13 +280,15 @@ mod tests {
 
         let step_req = HalStepReq {
             target_positions_rad: [0.1; NUM_JOINTS],
-            position_p_gain: 600,
+            position_p_gain: 320,
+            position_d_gain: 950,
             max_current_a: 0.8,
             torque_enabled: true,
         };
         let step_rt: HalStepReq =
             serde_json::from_str(&serde_json::to_string(&step_req).unwrap()).unwrap();
-        assert_eq!(step_rt.position_p_gain, 600);
+        assert_eq!(step_rt.position_p_gain, 320);
+        assert_eq!(step_rt.position_d_gain, 950);
         assert!(step_rt.torque_enabled);
         assert!((step_rt.max_current_a - 0.8).abs() < 1e-12);
 

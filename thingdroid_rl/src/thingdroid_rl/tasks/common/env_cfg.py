@@ -72,14 +72,14 @@ class DomainRandomizationCfg:
     imu_delay_max_lag: int = 1
     imu_delay_update_period: int = 200
     encoder_bias_range: tuple[float, float] = (-0.015, 0.015)
-    mass_inertia_range: tuple[float, float] = (0.85, 1.15)
+    mass_inertia_range: tuple[float, float] = (0.80, 1.15)
     com_init_range: float = 0.003
-    com_fixed_range: float = 0.008
-    foot_friction_range: tuple[float, float] = (0.7, 1.2)
-    bam_friction_scale_range: tuple[float, float] = (0.45, 2.50)
+    com_fixed_range: float = 0.014
+    foot_friction_range: tuple[float, float] = (0.6, 2.2)
+    bam_friction_scale_range: tuple[float, float] = (0.45, 2.80)
     armature_scale_range: tuple[float, float] = (0.50, 1.50)
     bam_kp_scale_range: tuple[float, float] = (0.75, 1.25)
-    bam_kd_scale_range: tuple[float, float] = (0.65, 1.35)
+    bam_kd_scale_range: tuple[float, float] = (0.70, 1.30)
     bam_current_limit_scale_range: tuple[float, float] = (0.70, 1.15)
 
 
@@ -340,8 +340,9 @@ def make_thingdroid_base_env_cfg(
                     "event_name": "base_com",
                     "range_stages": (
                         ComRangeStage(step=0, range=0.003),
-                        ComRangeStage(step=400 * NUM_STEPS_PER_ENV, range=0.005),
-                        ComRangeStage(step=800 * NUM_STEPS_PER_ENV, range=0.008),
+                        ComRangeStage(step=400 * NUM_STEPS_PER_ENV, range=0.006),
+                        ComRangeStage(step=800 * NUM_STEPS_PER_ENV, range=0.010),
+                        ComRangeStage(step=1200 * NUM_STEPS_PER_ENV, range=0.014),
                     ),
                 },
             )

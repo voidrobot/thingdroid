@@ -4,7 +4,7 @@ use crate::{LocomotionMode, NUM_JOINTS};
 
 pub const LOCOMOTION_ACTION_SCALE: f64 = 0.5;
 pub const RECOVERY_ACTION_SCALE: f64 = 1.5;
-pub const GAIT_FREQ_HZ: f64 = 1.2;
+pub const GAIT_FREQ_HZ: f64 = 1.00;
 pub const THING_GAIT_FREQ_HZ: f64 = 1.00;
 
 pub fn gait_freq_hz(mode: LocomotionMode) -> f64 {
@@ -34,7 +34,7 @@ pub const HERMIT_CRAB_Q: [f64; NUM_JOINTS] = [
 ];
 pub const HERMIT_CRAB_GRAV: [f64; 3] = [0.104528, 0.404508, -0.908541];
 
-/// `SPIDER_HOME_FRAME` (wide radial-abduction omnidirectional stance — default).
+/// `SPIDER_HOME_FRAME` (wide radial-abduction omnidirectional stance).
 pub const SPIDER_Q: [f64; NUM_JOINTS] = [
     0.9891, -0.6498, 0.7315, 0.4631, 0.9960, 0.9368, 0.4866, 0.2661, -0.0122, 0.3657, 0.7651,
     0.6544, -0.7664, 0.5565, 0.7098, 0.5957, -1.2590, 0.9838, 0.5102, 0.3445,
@@ -78,10 +78,9 @@ pub fn target_projected_gravity(mode: LocomotionMode) -> [f64; 3] {
 
 /// Virtual-spring overshoot margin (rad) beyond physical joint stops `[Q_MIN, Q_MAX]`.
 ///
-/// OpMode 5 P-only control computes `duty = (q_target - q) * kp * error_gain`;
+/// OpMode 5 PD control computes `u_pd = (q_target - q) * kp * error_gain - dq * kd * kd_gain`;
 /// clamping `q_target` strictly to `[Q_MIN, Q_MAX]` zeroes out pushing/bracing torque
-/// at joint stops. A 0.50 rad margin retains >=70% of 0.40 A bracing torque at kp=110
-/// while halving stopper overload risk compared to 1.0 rad.
+/// at joint stops. A 0.50 rad margin retains bracing torque while halving stopper overload risk.
 pub const Q_TARGET_MARGIN_RAD: f64 = 0.50;
 
 /// Clamp joint targets to physical joint limits plus virtual-spring margin.
@@ -147,9 +146,9 @@ mod tests {
 
     #[test]
     fn gait_freq_hz_matches_expected_per_mode() {
-        assert_eq!(gait_freq_hz(LocomotionMode::HermitCrab), 1.2);
-        assert_eq!(gait_freq_hz(LocomotionMode::Spider), 1.2);
-        assert_eq!(gait_freq_hz(LocomotionMode::Crab), 1.2);
+        assert_eq!(gait_freq_hz(LocomotionMode::HermitCrab), 1.0);
+        assert_eq!(gait_freq_hz(LocomotionMode::Spider), 1.0);
+        assert_eq!(gait_freq_hz(LocomotionMode::Crab), 1.0);
         assert_eq!(gait_freq_hz(LocomotionMode::Thing), THING_GAIT_FREQ_HZ);
     }
 

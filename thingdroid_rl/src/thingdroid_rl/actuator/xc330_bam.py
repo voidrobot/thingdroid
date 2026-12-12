@@ -20,7 +20,6 @@ import numpy as np
 import torch
 from bam.dynamixel.actuator import (
     XL330_ENCODER_COUNTS_PER_REV,
-    XL330_KP_DIVISOR,
     XL330_PWM_LIMIT,
     XL330Actuator,
 )
@@ -125,7 +124,10 @@ class XC330BamActuator(BamActuator):
         self.default_friction_scale: torch.Tensor | None = None
         self.current_limit_scale: torch.Tensor | None = None
         self.default_current_limit_scale: torch.Tensor | None = None
+        self._opmode5_kd_scale: torch.Tensor | None = None
+        self._default_opmode5_kd_scale: torch.Tensor | None = None
         self._base_current_limit: float = 0.80
+        self._base_kd: float = 950.0
         super().__init__(cfg, entity, target_ids, target_names)
         if cfg.max_current is not None:
             if not hasattr(self._bam_model, "current_limit"):
@@ -139,6 +141,7 @@ class XC330BamActuator(BamActuator):
             self._bam_model.actuator.error_gain = float(cfg.error_gain)
         if cfg.kd_fw is not None:
             self._bam_model.actuator.kd = float(cfg.kd_fw)
+        self._base_kd = float(self._bam_model.actuator.kd)
         if cfg.kd_gain is not None:
             self._bam_model.actuator.kd_gain = float(cfg.kd_gain)
 
@@ -161,8 +164,25 @@ class XC330BamActuator(BamActuator):
         self.default_friction_scale = self.friction_scale.clone()
         self.current_limit_scale = torch.ones((self._num_envs, 1), dtype=torch.float32, device=device)
         self.default_current_limit_scale = self.current_limit_scale.clone()
+        self._opmode5_kd_scale = torch.ones((self._num_envs, 1), dtype=torch.float32, device=device)
+        self._default_opmode5_kd_scale = self._opmode5_kd_scale.clone()
+
+    def set_gains(
+        self,
+        env_ids: torch.Tensor | slice,
+        kp_scale: torch.Tensor | None = None,
+        kd_scale: torch.Tensor | None = None,
+    ) -> None:
+        """Scale OpMode 5 PD `kp` and `kd` independently without distorting back-EMF velocity."""
+        super().set_gains(env_ids, kp_scale=kp_scale, kd_scale=None)
+        if kd_scale is not None:
+            if self._opmode5_kd_scale is None:
+                raise RuntimeError("XC330BamActuator.initialize() must be called before set_gains().")
+            self._opmode5_kd_scale[env_ids] = kd_scale
 
     def compute(self, cmd: Any) -> torch.Tensor:
+        if self._opmode5_kd_scale is not None:
+            self._bam_model.actuator.kd = self._base_kd * self._opmode5_kd_scale
         if self.current_limit_scale is not None:
             self._bam_model.actuator.current_limit = self._base_current_limit * self.current_limit_scale
         return super().compute(cmd)

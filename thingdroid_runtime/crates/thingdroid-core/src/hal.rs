@@ -57,17 +57,17 @@ impl SensorFrame {
 }
 
 /// 50 Hz actuator command sent to [`RobotHal::step`] for DYNAMIXEL `XC330-T288-T` Bridge `OpMode 5`
-/// (current-limited position control, P-only with `Ki = 0, Kd = 0`).
+/// (current-limited position control, PD with `Ki = 0` and explicit `kp`, `kd`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ActuatorCmd {
     /// 20-DOF target joint angles in radians (`rad`), ordered per [`SensorFrame`]'s canonical layout.
     ///
     /// Converted by the actuator backend to 4096-pulse/rev encoder ticks for OpMode 5 position control.
     pub target_positions_rad: [f64; NUM_JOINTS],
-    /// Raw DYNAMIXEL `Position P Gain` register value (`u16`, range `0..=16383`, nominal `600`).
-    ///
-    /// Not SI stiffness (`N·m/rad`); applied with P-only gains (`Ki = 0, Kd = 0`) per the Sim2Real contract.
+    /// Raw DYNAMIXEL `Position P Gain` register value (`u16`, range `0..=16383`, nominal `250` recovery / `320` walking).
     pub position_p_gain: u16,
+    /// Raw DYNAMIXEL `Position D Gain` register value (`u16`, range `0..=16383`, nominal `950`).
+    pub position_d_gain: u16,
     /// Phase current ceiling in amperes (`A`, nominal `0.80 A`; DYNAMIXEL `Goal Current` 1 LSB = `1 mA`).
     pub max_current_a: f64,
     /// Motor torque enable flag (`false` commands a zero-torque limp state while holding target registers).
@@ -79,11 +79,13 @@ impl ActuatorCmd {
     pub fn limp(
         hold_positions_rad: [f64; NUM_JOINTS],
         position_p_gain: u16,
+        position_d_gain: u16,
         max_current_a: f64,
     ) -> Self {
         Self {
             target_positions_rad: hold_positions_rad,
             position_p_gain,
+            position_d_gain,
             max_current_a,
             torque_enabled: false,
         }
@@ -166,8 +168,9 @@ mod tests {
         };
         assert!(default_frame.is_finite());
 
-        let limp = ActuatorCmd::limp([0.0; NUM_JOINTS], 0, 0.0);
+        let limp = ActuatorCmd::limp([0.0; NUM_JOINTS], 0, 0, 0.0);
         assert_eq!(limp.position_p_gain, 0);
+        assert_eq!(limp.position_d_gain, 0);
         assert_eq!(limp.max_current_a, 0.0);
         assert!(!limp.torque_enabled);
         assert!(limp.target_positions_rad.iter().all(|v| v.is_finite()));

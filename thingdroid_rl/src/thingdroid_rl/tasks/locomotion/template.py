@@ -72,13 +72,13 @@ from thingdroid_rl.tasks.locomotion.terminations import min_base_height, relativ
 _DEFAULT_ACTION_RATE_STAGES: tuple[RewardWeightStage, ...] = (
     RewardWeightStage(step=0, weight=-0.001),
     RewardWeightStage(step=600 * NUM_STEPS_PER_ENV, weight=-0.02),
-    RewardWeightStage(step=1200 * NUM_STEPS_PER_ENV, weight=-0.08),
-    RewardWeightStage(step=1800 * NUM_STEPS_PER_ENV, weight=-0.25),
+    RewardWeightStage(step=1200 * NUM_STEPS_PER_ENV, weight=-0.10),
+    RewardWeightStage(step=1800 * NUM_STEPS_PER_ENV, weight=-0.45),
 )
 _DEFAULT_ACTION_ACC_STAGES: tuple[RewardWeightStage, ...] = (
     RewardWeightStage(step=0, weight=0.0),
-    RewardWeightStage(step=1000 * NUM_STEPS_PER_ENV, weight=-0.02),
-    RewardWeightStage(step=1800 * NUM_STEPS_PER_ENV, weight=-0.06),
+    RewardWeightStage(step=1000 * NUM_STEPS_PER_ENV, weight=-0.04),
+    RewardWeightStage(step=1800 * NUM_STEPS_PER_ENV, weight=-0.12),
 )
 _DEFAULT_REF_GAIT_DECAY_STAGES: tuple[RewardWeightStage, ...] = (
     RewardWeightStage(step=0, weight=4.0),
@@ -217,8 +217,11 @@ class LocomotionTuningCfg:
     omni_command_stages: tuple[OmniCommandStage, ...] = _DEFAULT_OMNI_COMMAND_STAGES
     curriculum_ramp_steps: int = 100 * NUM_STEPS_PER_ENV
 
-    # --- Domain randomization & PPO runner ---
-    foot_friction_range: tuple[float, float] = (0.7, 1.2)
+    # --- Domain randomization & actuator operating point ---
+    kp_fw: float = 320.0
+    kd_fw: float = 950.0
+    max_current: float = 0.80
+    foot_friction_range: tuple[float, float] = (0.6, 2.2)
     entropy_coef: float = 0.005
     max_iterations: int = 2600
     save_interval: int = 200
@@ -404,6 +407,9 @@ def build_locomotion_env_cfg(
             collision=FIVE_FINGER_COLLISION,
             play=play,
             init_state=copy.deepcopy(profile.home_frame),
+            kp_fw=tuning.kp_fw,
+            kd_fw=tuning.kd_fw,
+            max_current=tuning.max_current,
         ),
         action_scale=0.5,
         episode_length_s=20.0,

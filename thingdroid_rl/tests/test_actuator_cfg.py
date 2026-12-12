@@ -87,7 +87,7 @@ def test_compiled_entity_clears_xml_rad_ctrlrange_and_joint_actfrc_clipping() ->
     from thingdroid_rl.robot import make_thingdroid_robot_cfg, make_xc330_actuator_cfg
 
     play_act = make_xc330_actuator_cfg(play=True)
-    assert play_act.delay_min_lag == 2 and play_act.delay_max_lag == 2
+    assert play_act.delay_min_lag == 3 and play_act.delay_max_lag == 3
 
     entity = Entity(make_thingdroid_robot_cfg(play=True))
     m = entity.spec.compile()

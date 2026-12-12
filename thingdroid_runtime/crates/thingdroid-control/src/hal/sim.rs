@@ -15,6 +15,7 @@ pub struct SimHal {
     rt: Handle,
     last_positions: [f64; NUM_JOINTS],
     last_kp: u16,
+    last_kd: u16,
     last_max_current_a: f64,
     last_sensors: Option<SensorFrame>,
 }
@@ -25,7 +26,8 @@ impl SimHal {
             rpc: RpcClient::new(session),
             rt,
             last_positions: [0.0; NUM_JOINTS],
-            last_kp: 600,
+            last_kp: 250,
+            last_kd: 950,
             last_max_current_a: 0.80,
             last_sensors: None,
         }
@@ -57,7 +59,12 @@ impl RobotHal for SimHal {
         if let Some(frame) = self.last_sensors {
             return Ok(frame);
         }
-        let limp = ActuatorCmd::limp(self.last_positions, self.last_kp, self.last_max_current_a);
+        let limp = ActuatorCmd::limp(
+            self.last_positions,
+            self.last_kp,
+            self.last_kd,
+            self.last_max_current_a,
+        );
         let frame = self.step(&limp)?;
         self.last_sensors = Some(frame);
         Ok(frame)
@@ -71,10 +78,12 @@ impl RobotHal for SimHal {
 
     fn step(&mut self, cmd: &ActuatorCmd) -> Result<SensorFrame, HalError> {
         self.last_kp = cmd.position_p_gain;
+        self.last_kd = cmd.position_d_gain;
         self.last_max_current_a = cmd.max_current_a;
         let req = HalStepReq {
             target_positions_rad: cmd.target_positions_rad,
             position_p_gain: cmd.position_p_gain,
+            position_d_gain: cmd.position_d_gain,
             max_current_a: cmd.max_current_a,
             torque_enabled: cmd.torque_enabled,
         };
@@ -100,6 +109,7 @@ impl RobotHal for SimHal {
         let cmd = ActuatorCmd {
             target_positions_rad: self.last_positions,
             position_p_gain: self.last_kp,
+            position_d_gain: self.last_kd,
             max_current_a: self.last_max_current_a,
             torque_enabled: enabled,
         };

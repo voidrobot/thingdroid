@@ -96,6 +96,7 @@ pub struct FsmConfig {
     /// (`None` uses `kp`). Allows lower zero-oscillation `kp` in `Recovering`
     /// (`action_scale=1.5`) and stiffer stance support in `Walking` (`action_scale=0.5`).
     pub walking_kp: Option<u16>,
+    pub kd: u16,
     pub max_current_a: f64,
     /// Optional per-joint current limit (A) used in `Walking` / `Transitioning` / `StandingUp`
     /// (`None` uses `max_current_a`). Keeps `Recovering` startup safe for 120 W PSU while
@@ -108,8 +109,9 @@ impl Default for FsmConfig {
         Self {
             default_locomotion_mode: LocomotionMode::Thing,
             auto_recover: true,
-            kp: 600,
+            kp: 250,
             walking_kp: None,
+            kd: 950,
             max_current_a: 0.80,
             walking_max_current_a: None,
         }
@@ -220,7 +222,7 @@ impl StateMachine {
     }
 
     fn limp_cmd(&self, q: [f64; NUM_JOINTS]) -> ActuatorCmd {
-        ActuatorCmd::limp(q, self.cfg.kp, self.cfg.max_current_a)
+        ActuatorCmd::limp(q, self.cfg.kp, self.cfg.kd, self.cfg.max_current_a)
     }
 
     fn active_cmd(&self, target_positions_rad: [f64; NUM_JOINTS]) -> ActuatorCmd {
@@ -238,6 +240,7 @@ impl StateMachine {
         ActuatorCmd {
             target_positions_rad,
             position_p_gain: kp,
+            position_d_gain: self.cfg.kd,
             max_current_a,
             torque_enabled: true,
         }
@@ -478,18 +481,17 @@ impl StateMachine {
                 self.prev_recovery_target = Some(targets);
 
                 if should_log {
-                    let (max_dq_joint, max_dq) = ctx
-                        .sensors
-                        .joint_velocities_rad_s
-                        .iter()
-                        .enumerate()
-                        .fold((0usize, 0.0f64), |(best_i, best_v), (i, &v)| {
-                            if v.abs() > best_v {
-                                (i, v.abs())
-                            } else {
-                                (best_i, best_v)
-                            }
-                        });
+                    let (max_dq_joint, max_dq) =
+                        ctx.sensors.joint_velocities_rad_s.iter().enumerate().fold(
+                            (0usize, 0.0f64),
+                            |(best_i, best_v), (i, &v)| {
+                                if v.abs() > best_v {
+                                    (i, v.abs())
+                                } else {
+                                    (best_i, best_v)
+                                }
+                            },
+                        );
                     tracing::info!(
                         elapsed_s = format_args!("{next_t:.2}"),
                         cos_g = format_args!("{cos_g:.3}"),
@@ -746,7 +748,7 @@ mod tests {
         let mut pol = ZeroPolicyEvaluator;
         let dt = Duration::from_millis(20);
         let s = hal
-            .step(&ActuatorCmd::limp(hal.positions, 600, 0.8))
+            .step(&ActuatorCmd::limp(hal.positions, 250, 950, 0.8))
             .unwrap();
 
         let _ = fsm.tick(
@@ -908,7 +910,7 @@ mod tests {
             RobotState::Walking { phase_rad, .. } => *phase_rad,
             _ => unreachable!(),
         };
-        let expected_spider_dp = TAU * 1.2 * 0.02;
+        let expected_spider_dp = TAU * 1.0 * 0.02;
         assert!(((sp_after - sp_before).rem_euclid(TAU) - expected_spider_dp).abs() < 1e-9);
     }
 
@@ -1627,21 +1629,42 @@ mod tests {
         assert!(!cmd0.torque_enabled);
 
         // First active tick starts at TORQUE_SOFT_START_MIN_CURRENT_A (0.20 A).
-        let cmd1 = fsm.tick(dt, &sensors, CmdVel::default(), None, ok_fall(), &mut policy);
+        let cmd1 = fsm.tick(
+            dt,
+            &sensors,
+            CmdVel::default(),
+            None,
+            ok_fall(),
+            &mut policy,
+        );
         assert!(cmd1.torque_enabled);
         assert!((cmd1.max_current_a - 0.20).abs() < 1e-9);
 
         // Advance 5 ticks (0.25 s elapsed -> halfway to 0.40 A = 0.30 A).
         let mut cmd_mid = cmd1;
         for _ in 0..5 {
-            cmd_mid = fsm.tick(dt, &sensors, CmdVel::default(), None, ok_fall(), &mut policy);
+            cmd_mid = fsm.tick(
+                dt,
+                &sensors,
+                CmdVel::default(),
+                None,
+                ok_fall(),
+                &mut policy,
+            );
         }
         assert!((cmd_mid.max_current_a - 0.30).abs() < 1e-9);
 
         // Advance another 5 ticks (0.50 s elapsed -> reaches full 0.40 A).
         let mut cmd_full = cmd_mid;
         for _ in 0..5 {
-            cmd_full = fsm.tick(dt, &sensors, CmdVel::default(), None, ok_fall(), &mut policy);
+            cmd_full = fsm.tick(
+                dt,
+                &sensors,
+                CmdVel::default(),
+                None,
+                ok_fall(),
+                &mut policy,
+            );
         }
         assert!((cmd_full.max_current_a - 0.40).abs() < 1e-9);
 
@@ -1663,7 +1686,14 @@ mod tests {
             ok_fall(),
             &mut policy,
         );
-        let cmd_re = fsm.tick(dt, &sensors, CmdVel::default(), None, ok_fall(), &mut policy);
+        let cmd_re = fsm.tick(
+            dt,
+            &sensors,
+            CmdVel::default(),
+            None,
+            ok_fall(),
+            &mut policy,
+        );
         assert!(cmd_re.torque_enabled);
         assert!((cmd_re.max_current_a - 0.20).abs() < 1e-9);
     }

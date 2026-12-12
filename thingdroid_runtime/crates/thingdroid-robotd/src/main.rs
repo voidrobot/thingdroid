@@ -73,7 +73,10 @@ impl CsvDumper {
             std::fs::create_dir_all(parent)?;
         }
         let mut writer = BufWriter::new(File::create(path)?);
-        write!(writer, "seq,t_s,state,torque,kp,max_cur_a,gx,gy,gz,wx,wy,wz")?;
+        write!(
+            writer,
+            "seq,t_s,state,torque,kp,kd,max_cur_a,cmd_vx,cmd_vy,cmd_wz,gx,gy,gz,wx,wy,wz"
+        )?;
         for i in 0..20 {
             write!(writer, ",q{i}")?;
         }
@@ -91,14 +94,25 @@ impl CsvDumper {
         })
     }
 
-    fn write_tick(&mut self, seq: u64, state: StateName, sensors: &SensorFrame, cmd: &ActuatorCmd) {
+    fn write_tick(
+        &mut self,
+        seq: u64,
+        state: StateName,
+        cmd_vel: CmdVel,
+        sensors: &SensorFrame,
+        cmd: &ActuatorCmd,
+    ) {
         let t_s = self.started_at.elapsed().as_secs_f64();
         let _ = write!(
             self.writer,
-            "{seq},{t_s:.4},{state:?},{},{},{:.3},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5}",
+            "{seq},{t_s:.4},{state:?},{},{},{},{:.3},{:.4},{:.4},{:.4},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5}",
             u8::from(cmd.torque_enabled),
             cmd.position_p_gain,
+            cmd.position_d_gain,
             cmd.max_current_a,
+            cmd_vel.vx,
+            cmd_vel.vy,
+            cmd_vel.wz,
             sensors.projected_gravity_body[0],
             sensors.projected_gravity_body[1],
             sensors.projected_gravity_body[2],
@@ -320,6 +334,7 @@ fn run_control_loop(mut ctx: ControlLoopContext) {
                 let limp = ActuatorCmd::limp(
                     fsm.last_finite_positions(),
                     ctx.fsm_cfg.kp,
+                    ctx.fsm_cfg.kd,
                     ctx.fsm_cfg.max_current_a,
                 );
                 let _ = ctx.hal.write_cmd(&limp);
@@ -395,9 +410,10 @@ fn run_control_loop(mut ctx: ControlLoopContext) {
         if let Err(e) = ctx.hal.write_cmd(&cmd) {
             error!("HAL write_cmd error: {e}");
             fsm.enter_fault(FaultReason::HalError(e.to_string()));
+            let _ = ctx.hal.set_torque(false);
         }
         if let Some(dumper) = ctx.csv_dumper.as_mut() {
-            dumper.write_tick(seq, fsm.state_name(), &sensors, &cmd);
+            dumper.write_tick(seq, fsm.state_name(), cmd_vel, &sensors, &cmd);
         }
 
         let transitioned = fsm.state_name() != last_state_name;
@@ -485,6 +501,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let mut real_cfg = cfg.real_hand.clone();
     real_cfg.initial_kp = cfg.kp;
+    real_cfg.position_d_gain = cfg.kd;
     real_cfg.control_hz = cfg.control_hz;
     if let Some(host) = args.real_host {
         real_cfg.host = host;
@@ -538,6 +555,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             auto_recover: cfg.auto_recover && !args.no_auto_recover,
             kp: cfg.kp,
             walking_kp: cfg.walking_kp,
+            kd: cfg.kd,
             max_current_a: cfg.max_current_a,
             walking_max_current_a: cfg.walking_max_current_a,
         },

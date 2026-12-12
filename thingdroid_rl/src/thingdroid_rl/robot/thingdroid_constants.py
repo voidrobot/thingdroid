@@ -9,7 +9,7 @@ import mujoco
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
 from mjlab.utils.spec_config import CollisionCfg
 
-from thingdroid_rl.actuator import XC330_IN_SITU_JSON, XC330_PROVISIONAL_JSON, XC330BamActuatorCfg
+from thingdroid_rl.actuator import XC330_IN_SITU_JSON, XC330BamActuatorCfg
 
 _ROBOT_DIR = Path(__file__).resolve().parent / "allegro_v6"
 THINGDROID_RIGHT_XML = _ROBOT_DIR / "thingdroid_right.xml"
@@ -108,13 +108,13 @@ def make_xc330_actuator_cfg(
     play: bool = False,
     json_path: Path | str = XC330_IN_SITU_JSON,
     kp_fw: float = 250.0,
-    kd_fw: float = 800.0,
+    kd_fw: float = 950.0,
     max_current: float = 0.80,
 ) -> XC330BamActuatorCfg:
     """Create XC330-T288-T BAM actuator config (DR disabled in `play=True`).
 
-    Centered on the 200 Hz In-Situ SysID verified operating point (`kp_fw=250`,
-    `kd_fw=800`, `max_current=0.80 A`, `delay=15 ms` = 3 substeps) with
+    Centered on the 200 Hz In-Situ SysID verified operating point (`kd_fw=950`,
+    `max_current=0.80 A`, `delay=15 ms` = 3 substeps) with
     delay DR (`2..4` sim steps = `10..20 ms`).
     """
     return XC330BamActuatorCfg(
@@ -139,6 +139,9 @@ def make_thingdroid_robot_cfg(
     play: bool = False,
     json_path: Path | str = XC330_IN_SITU_JSON,
     init_state: EntityCfg.InitialStateCfg = HOME_FRAME,
+    kp_fw: float = 250.0,
+    kd_fw: float = 950.0,
+    max_current: float = 0.80,
 ) -> EntityCfg:
     """Create a fresh ThingDroid robot EntityCfg (avoids mutating shared module singletons)."""
     return EntityCfg(
@@ -146,7 +149,15 @@ def make_thingdroid_robot_cfg(
         init_state=init_state,
         collisions=(collision,),
         articulation=EntityArticulationInfoCfg(
-            actuators=(make_xc330_actuator_cfg(play=play, json_path=json_path),),
+            actuators=(
+                make_xc330_actuator_cfg(
+                    play=play,
+                    json_path=json_path,
+                    kp_fw=kp_fw,
+                    kd_fw=kd_fw,
+                    max_current=max_current,
+                ),
+            ),
             soft_joint_pos_limit_factor=0.96,
         ),
     )

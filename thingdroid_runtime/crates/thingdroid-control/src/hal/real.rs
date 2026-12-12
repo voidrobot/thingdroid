@@ -56,10 +56,7 @@ impl ImuAxisMap {
                 }
             };
             if used[axis_char] {
-                return Err(format!(
-                    "duplicate source axis in imu_axis_map: {:?}",
-                    spec
-                ));
+                return Err(format!("duplicate source axis in imu_axis_map: {:?}", spec));
             }
             used[axis_char] = true;
             axes[dst] = (axis_char, sign);
@@ -101,11 +98,14 @@ fn default_init_timeout_ms() -> u32 {
 fn default_control_hz() -> u32 {
     50
 }
-fn default_true() -> bool {
-    true
+fn default_false() -> bool {
+    false
 }
 fn default_initial_kp() -> u16 {
-    600
+    250
+}
+fn default_position_d_gain() -> u16 {
+    950
 }
 fn default_joint_signs() -> [f64; NUM_JOINTS] {
     [1.0; NUM_JOINTS]
@@ -133,7 +133,7 @@ pub struct RealHandConfig {
     pub init_timeout_ms: u32,
     #[serde(default = "default_control_hz")]
     pub control_hz: u32,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub pacing_enabled: bool,
     #[serde(default)]
     pub skip_mgmt_init: bool,
@@ -147,7 +147,7 @@ pub struct RealHandConfig {
     pub rt_lock_memory: bool,
     #[serde(default = "default_initial_kp")]
     pub initial_kp: u16,
-    #[serde(default)]
+    #[serde(default = "default_position_d_gain")]
     pub position_d_gain: u16,
     #[serde(default = "default_joint_signs")]
     pub joint_signs: [f64; NUM_JOINTS],
@@ -166,14 +166,14 @@ impl Default for RealHandConfig {
             timeout_ms: default_timeout_ms(),
             init_timeout_ms: default_init_timeout_ms(),
             control_hz: default_control_hz(),
-            pacing_enabled: true,
+            pacing_enabled: default_false(),
             skip_mgmt_init: false,
             enable_telemetry_broadcast: false,
             rt_cpu_core: None,
             rt_sched_fifo_priority: None,
             rt_lock_memory: false,
             initial_kp: default_initial_kp(),
-            position_d_gain: 0,
+            position_d_gain: default_position_d_gain(),
             joint_signs: default_joint_signs(),
             joint_offsets_rad: default_joint_offsets_rad(),
             imu_axis_map: default_imu_axis_map(),
@@ -379,13 +379,13 @@ pub struct RealHandHal {
     #[cfg(has_ah_v6_core)]
     applied_kp: u16,
     #[cfg(has_ah_v6_core)]
+    applied_kd: u16,
+    #[cfg(has_ah_v6_core)]
     rt_configured: bool,
     #[cfg(has_ah_v6_core)]
     prev_sample_positions_rad: [f64; NUM_JOINTS],
     #[cfg(has_ah_v6_core)]
     prev_sample_at: Option<Instant>,
-    #[cfg(has_ah_v6_core)]
-    prev_velocities_rad_s: [f64; NUM_JOINTS],
     #[cfg(has_ah_v6_core)]
     last_rtt_us: u32,
     #[cfg(has_ah_v6_core)]
@@ -419,13 +419,13 @@ impl RealHandHal {
             #[cfg(has_ah_v6_core)]
             applied_kp: 0,
             #[cfg(has_ah_v6_core)]
+            applied_kd: 0,
+            #[cfg(has_ah_v6_core)]
             rt_configured: false,
             #[cfg(has_ah_v6_core)]
             prev_sample_positions_rad: [0.0; NUM_JOINTS],
             #[cfg(has_ah_v6_core)]
             prev_sample_at: None,
-            #[cfg(has_ah_v6_core)]
-            prev_velocities_rad_s: [0.0; NUM_JOINTS],
             #[cfg(has_ah_v6_core)]
             last_rtt_us: 0,
             #[cfg(has_ah_v6_core)]
@@ -474,15 +474,14 @@ impl RealHandHal {
     #[cfg(has_ah_v6_core)]
     pub fn read_passive_frame(&mut self) -> Result<SensorFrame, HalError> {
         let res = {
-            let hand = self
-                .hand
-                .as_mut()
-                .ok_or_else(|| HalError::Comm("RealHandHal not connected (call hello first)".into()))?;
+            let hand = self.hand.as_mut().ok_or_else(|| {
+                HalError::Comm("RealHandHal not connected (call hello first)".into())
+            })?;
             hand.read_full_state()
                 .map_err(|e| HalError::Comm(format!("FastMotion read_full_state failed: {e}")))?
         };
         self.last_rtt_us = res.rtt_us;
-        self.check_feedback_health(&res)?;
+        self.check_feedback_health(&res, true)?;
         self.build_sensor_frame(&res, Instant::now())
     }
 
@@ -520,17 +519,26 @@ impl RealHandHal {
     }
 
     #[cfg(has_ah_v6_core)]
-    fn check_feedback_health(&mut self, res: &FastStepResult) -> Result<(), HalError> {
+    fn check_feedback_health(
+        &mut self,
+        res: &FastStepResult,
+        count_transient: bool,
+    ) -> Result<(), HalError> {
         // Note: `res.finger_valid` is the fingertip tactile sensor validity mask
         // (`tactile.finger_valid_mask`), NOT motor bus health. Motor communication
         // and hardware errors are reported via `res.joint_status` (bits 0..13) and
         // `res.fault_flags`.
         let packed = pack_hardware_fault(res.fault_flags, res.joint_status.0);
         if packed == 0 {
-            self.consecutive_comm_errors = 0;
+            if count_transient {
+                self.consecutive_comm_errors = 0;
+            }
             return Ok(());
         }
         if is_transient_uart_comm_only(res.fault_flags, res.joint_status.0) {
+            if !count_transient {
+                return Ok(());
+            }
             self.consecutive_comm_errors = self.consecutive_comm_errors.saturating_add(1);
             if self.consecutive_comm_errors < UART_COMM_DEBOUNCE_TICKS {
                 tracing::warn!(
@@ -549,7 +557,8 @@ impl RealHandHal {
     fn apply_joint_forward(&self, hw_positions: [f64; NUM_JOINTS]) -> [f64; NUM_JOINTS] {
         let mut out = [0.0; NUM_JOINTS];
         for i in 0..NUM_JOINTS {
-            out[i] = hw_positions[i] * self.config.joint_signs[i] + self.config.joint_offsets_rad[i];
+            out[i] =
+                hw_positions[i] * self.config.joint_signs[i] + self.config.joint_offsets_rad[i];
         }
         out
     }
@@ -589,7 +598,6 @@ impl RealHandHal {
         }
         self.prev_sample_positions_rad = positions;
         self.prev_sample_at = Some(sample_at);
-        self.prev_velocities_rad_s = current_velocities;
 
         let raw_gravity = quat_wxyz_to_projected_gravity(res.imu_quat_wxyz)?;
         let projected_gravity_body = self.axis_map.apply(raw_gravity);
@@ -624,12 +632,20 @@ impl RealHandHal {
     }
 
     #[cfg(has_ah_v6_core)]
-    fn send_fast_cmd(&mut self, cmd: &ActuatorCmd) -> Result<FastStepResult, HalError> {
+    fn send_fast_cmd(
+        &mut self,
+        cmd: &ActuatorCmd,
+        count_transient: bool,
+    ) -> Result<FastStepResult, HalError> {
         self.maybe_configure_realtime_thread();
 
-        if cmd.position_p_gain != self.applied_kp {
+        // Skip PID gain writes when torque is disabled so fail-safe limp commands
+        // are never blocked by an extra UDP round-trip.
+        if cmd.torque_enabled
+            && (cmd.position_p_gain != self.applied_kp || cmd.position_d_gain != self.applied_kd)
+        {
             let kp = cmd.position_p_gain;
-            let kd = self.config.position_d_gain;
+            let kd = cmd.position_d_gain;
             let hand = self
                 .hand
                 .as_mut()
@@ -637,6 +653,7 @@ impl RealHandHal {
             hand.set_pid_gains(&[kp; NUM_JOINTS], &[0; NUM_JOINTS], &[kd; NUM_JOINTS])
                 .map_err(|e| HalError::Comm(format!("FastMotion set_pid_gains failed: {e}")))?;
             self.applied_kp = kp;
+            self.applied_kd = kd;
         }
 
         let goal_positions_rad = self.apply_joint_inverse(cmd.target_positions_rad);
@@ -658,7 +675,7 @@ impl RealHandHal {
                 .map_err(|e| HalError::Comm(format!("FastMotion step_full failed: {e}")))?
         };
         self.last_rtt_us = step_res.rtt_us;
-        self.check_feedback_health(&step_res)?;
+        self.check_feedback_health(&step_res, count_transient)?;
         Ok(step_res)
     }
 }
@@ -669,13 +686,12 @@ impl RobotHal for RealHandHal {
         self.axis_map = ImuAxisMap::parse(&self.config.imu_axis_map)
             .map_err(|e| HalError::Comm(format!("invalid RealHandConfig: {e}")))?;
 
-        let target_host = if self.config.host.is_empty()
-            || self.config.host.eq_ignore_ascii_case("auto")
-        {
-            discover_hand_ip(self.config.mgmt_port, 200)?
-        } else {
-            self.config.host.clone()
-        };
+        let target_host =
+            if self.config.host.is_empty() || self.config.host.eq_ignore_ascii_case("auto") {
+                discover_hand_ip(self.config.mgmt_port, 200)?
+            } else {
+                self.config.host.clone()
+            };
         self.resolved_host = target_host.clone();
 
         if !self.config.skip_mgmt_init {
@@ -701,8 +717,9 @@ impl RobotHal for RealHandHal {
                 }
             }
 
-            mgmt.set_system_mode(SystemMode::Bridge)
-                .map_err(|e| HalError::Comm(format!("HandMgmt set_system_mode(Bridge) failed: {e}")))?;
+            mgmt.set_system_mode(SystemMode::Bridge).map_err(|e| {
+                HalError::Comm(format!("HandMgmt set_system_mode(Bridge) failed: {e}"))
+            })?;
             mgmt.set_motion_protocol(MotionProtocol::FastMotionUdp)
                 .map_err(|e| {
                     HalError::Comm(format!(
@@ -743,20 +760,20 @@ impl RobotHal for RealHandHal {
         hand.set_pid_gains(&[kp; NUM_JOINTS], &[0; NUM_JOINTS], &[kd; NUM_JOINTS])
             .map_err(|e| HalError::Comm(format!("FastMotion set_pid_gains failed: {e}")))?;
 
-        let init = hand
-            .read_full_state()
-            .map_err(|e| HalError::Comm(format!("FastMotion initial read_full_state failed: {e}")))?;
+        let init = hand.read_full_state().map_err(|e| {
+            HalError::Comm(format!("FastMotion initial read_full_state failed: {e}"))
+        })?;
 
         self.applied_kp = kp;
+        self.applied_kd = kd;
         self.last_rtt_us = init.rtt_us;
         self.consecutive_comm_errors = 0;
         self.prev_sample_positions_rad = self.apply_joint_forward(init.positions_rad);
         self.prev_sample_at = Some(Instant::now());
-        self.prev_velocities_rad_s = [0.0; NUM_JOINTS];
         self.hand = Some(hand);
 
         tracing::info!(
-            host = %self.config.host,
+            host = %self.resolved_host,
             motion_port = self.config.motion_port,
             fw = format_args!("0x{:04X}", dev.firmware_version),
             serial = %dev.serial_number,
@@ -779,17 +796,17 @@ impl RobotHal for RealHandHal {
                 .map_err(|e| HalError::Comm(format!("FastMotion read_full_state failed: {e}")))?
         };
         self.last_rtt_us = fresh.rtt_us;
-        self.check_feedback_health(&fresh)?;
+        self.check_feedback_health(&fresh, true)?;
         self.build_sensor_frame(&fresh, Instant::now())
     }
 
     fn write_cmd(&mut self, cmd: &ActuatorCmd) -> Result<(), HalError> {
-        let _ = self.send_fast_cmd(cmd)?;
+        let _ = self.send_fast_cmd(cmd, false)?;
         Ok(())
     }
 
     fn step(&mut self, cmd: &ActuatorCmd) -> Result<SensorFrame, HalError> {
-        let step_res = self.send_fast_cmd(cmd)?;
+        let step_res = self.send_fast_cmd(cmd, true)?;
         self.build_sensor_frame(&step_res, Instant::now())
     }
 
@@ -814,7 +831,10 @@ impl RobotHal for RealHandHal {
                 .map_err(|e| HalError::Comm(format!("FastMotion read_full_state failed: {e}")))?
         };
         self.last_rtt_us = res.rtt_us;
-        self.check_feedback_health(&res)
+        self.consecutive_comm_errors = 0;
+        self.prev_sample_positions_rad = self.apply_joint_forward(res.positions_rad);
+        self.prev_sample_at = Some(Instant::now());
+        self.check_feedback_health(&res, true)
     }
 }
 
@@ -935,10 +955,16 @@ mod tests {
         assert!(!RealHandHal::is_supported());
         let mut hal = RealHandHal::new("127.0.0.1", 502);
         assert!(matches!(hal.hello(), Err(HalError::NotImplemented(_))));
-        let cmd = ActuatorCmd::limp([0.0; NUM_JOINTS], 600, 0.8);
+        let cmd = ActuatorCmd::limp([0.0; NUM_JOINTS], 250, 950, 0.8);
         assert!(matches!(hal.step(&cmd), Err(HalError::NotImplemented(_))));
-        assert!(matches!(hal.set_torque(false), Err(HalError::NotImplemented(_))));
-        assert!(matches!(hal.clear_fault(), Err(HalError::NotImplemented(_))));
+        assert!(matches!(
+            hal.set_torque(false),
+            Err(HalError::NotImplemented(_))
+        ));
+        assert!(matches!(
+            hal.clear_fault(),
+            Err(HalError::NotImplemented(_))
+        ));
     }
 
     #[cfg(has_ah_v6_core)]
@@ -1241,13 +1267,13 @@ mod tests {
                     assert!(st.saw_mgmt_bridge);
                     assert!(st.saw_mgmt_fast_udp);
                     assert_eq!(st.pid_writes, 1);
-                    assert_eq!(st.last_kp, [600; NUM_JOINTS]);
+                    assert_eq!(st.last_kp, [250; NUM_JOINTS]);
                     assert_eq!(st.last_ki, [0; NUM_JOINTS]);
-                    assert_eq!(st.last_kd, [0; NUM_JOINTS]);
+                    assert_eq!(st.last_kd, [950; NUM_JOINTS]);
                 }
 
                 // Step 1: torque OFF -> goal_cur must be 0 mA, PID not resent, fresh finite-diff vel > 0
-                let limp = ActuatorCmd::limp([0.1; NUM_JOINTS], 600, 0.80);
+                let limp = ActuatorCmd::limp([0.1; NUM_JOINTS], 250, 950, 0.80);
                 let s1 = hal.step(&limp).expect("step 1");
                 assert_eq!(srv.state.lock().unwrap().last_goal_cur, [0; NUM_JOINTS]);
                 assert_eq!(srv.state.lock().unwrap().pid_writes, 1);
@@ -1255,17 +1281,19 @@ mod tests {
                 assert!((s1.projected_gravity_body[2] + 1.0).abs() < 1e-6);
                 assert!(s1.is_finite());
 
-                // Step 2: torque ON with >1.0 A -> clamped to 1000 mA; kp changed to 700 -> PID resent once
+                // Step 2: torque ON with >1.0 A -> clamped to 1000 mA; kp changed to 320 -> PID resent once
                 let active = ActuatorCmd {
                     target_positions_rad: [0.2; NUM_JOINTS],
-                    position_p_gain: 700,
+                    position_p_gain: 320,
+                    position_d_gain: 950,
                     max_current_a: 1.50,
                     torque_enabled: true,
                 };
                 let s2 = hal.step(&active).expect("step 2");
                 assert_eq!(srv.state.lock().unwrap().last_goal_cur, [1000; NUM_JOINTS]);
                 assert_eq!(srv.state.lock().unwrap().pid_writes, 2);
-                assert_eq!(srv.state.lock().unwrap().last_kp, [700; NUM_JOINTS]);
+                assert_eq!(srv.state.lock().unwrap().last_kp, [320; NUM_JOINTS]);
+                assert_eq!(srv.state.lock().unwrap().last_kd, [950; NUM_JOINTS]);
                 // 1-step lagged velocity from step 1 is non-zero (positions moved between init and step 1)
                 assert!(s2.joint_velocities_rad_s[0] > 0.0);
 
@@ -1291,7 +1319,8 @@ mod tests {
                     st.fault_flags = 0;
                     st.joint_status = 0;
                 }
-                hal.clear_fault().expect("clear_fault succeeds once cleared");
+                hal.clear_fault()
+                    .expect("clear_fault succeeds once cleared");
 
                 // Partial tactile sensor mask (e.g. 0x17) must NOT block motor/IMU control
                 srv.state.lock().unwrap().finger_valid = 0x17;

@@ -65,7 +65,7 @@ HERMIT_CRAB_STANCE_TIP_CENTER_XY: tuple[tuple[float, float], ...] = (
     (+0.0339, +0.0391),  # pinky_tip (aft-right)
 )
 
-HERMIT_CRAB_GAIT_FREQ: float = 1.2
+HERMIT_CRAB_GAIT_FREQ: float = 1.00
 HERMIT_CRAB_WAVE_DUTY: float = DEFAULT_WAVE_DUTY
 HERMIT_CRAB_WAVE_OFFSETS: tuple[float, ...] = DEFAULT_WAVE_OFFSETS
 
@@ -121,7 +121,7 @@ SPIDER_STANCE_TIP_CENTER_XY: tuple[tuple[float, float], ...] = (
     (+0.0619, 0.0387),  # pinky_tip (wide right)
 )
 
-SPIDER_GAIT_FREQ: float = 1.2
+SPIDER_GAIT_FREQ: float = 1.00
 SPIDER_WAVE_DUTY: float = DEFAULT_WAVE_DUTY
 SPIDER_WAVE_OFFSETS: tuple[float, ...] = DEFAULT_WAVE_OFFSETS
 
@@ -175,7 +175,7 @@ CRAB_STANCE_TIP_CENTER_XY: tuple[tuple[float, float], ...] = (
     (+0.1271, +0.0420),  # pinky_tip (far right)
 )
 
-CRAB_GAIT_FREQ: float = 1.2
+CRAB_GAIT_FREQ: float = 1.00
 CRAB_WAVE_DUTY: float = DEFAULT_WAVE_DUTY
 CRAB_WAVE_OFFSETS: tuple[float, ...] = DEFAULT_WAVE_OFFSETS
 

@@ -130,6 +130,7 @@ mod tests {
         let cmd = ActuatorCmd {
             target_positions_rad: target,
             position_p_gain: 600,
+            position_d_gain: 950,
             max_current_a: 0.8,
             torque_enabled: true,
         };
@@ -153,6 +154,7 @@ mod tests {
         let cmd_nz = ActuatorCmd {
             target_positions_rad: [0.6; NUM_JOINTS],
             position_p_gain: 600,
+            position_d_gain: 950,
             max_current_a: 0.8,
             torque_enabled: true,
         };
@@ -173,6 +175,7 @@ mod tests {
         let cmd = ActuatorCmd {
             target_positions_rad: target,
             position_p_gain: 600,
+            position_d_gain: 950,
             max_current_a: 0.8,
             torque_enabled: false,
         };
@@ -203,6 +206,7 @@ mod tests {
         let cmd = ActuatorCmd {
             target_positions_rad: target,
             position_p_gain: 600,
+            position_d_gain: 950,
             max_current_a: 0.8,
             torque_enabled: true,
         };
@@ -225,6 +229,7 @@ mod tests {
         let cmd2 = ActuatorCmd {
             target_positions_rad: [0.5; NUM_JOINTS],
             position_p_gain: 600,
+            position_d_gain: 950,
             max_current_a: 0.8,
             torque_enabled: false,
         };
@@ -259,6 +264,7 @@ mod tests {
         let cmd = ActuatorCmd {
             target_positions_rad: target,
             position_p_gain: 600,
+            position_d_gain: 950,
             max_current_a: 0.8,
             torque_enabled: false,
         };

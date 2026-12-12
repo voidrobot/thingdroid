@@ -113,8 +113,11 @@ class RecoveryTuningCfg:
     full_difficulty_step: int = 300 * NUM_STEPS_PER_ENV
     full_joint_noise_scale: float = 0.60
 
-    # --- Domain randomization & PPO runner ---
-    foot_friction_range: tuple[float, float] = (0.7, 1.3)
+    # --- Domain randomization & actuator operating point ---
+    kp_fw: float = 250.0
+    kd_fw: float = 950.0
+    max_current: float = 0.80
+    foot_friction_range: tuple[float, float] = (0.6, 2.2)
     entropy_coef: float = 0.002
     max_iterations: int = 2000
     save_interval: int = 200
@@ -155,6 +158,9 @@ def build_recovery_env_cfg(
             init_state=copy.deepcopy(profile.target_frame),
             collision=RECOVERY_COLLISION,
             play=play,
+            kp_fw=tuning.kp_fw,
+            kd_fw=tuning.kd_fw,
+            max_current=tuning.max_current,
         ),
         action_scale=1.5,
         episode_length_s=7.0,

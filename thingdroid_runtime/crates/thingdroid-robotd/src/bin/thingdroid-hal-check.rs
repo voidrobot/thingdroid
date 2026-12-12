@@ -419,6 +419,7 @@ fn run_jog(
         let cmd = ActuatorCmd {
             target_positions_rad: ramp_q,
             position_p_gain: kp,
+            position_d_gain: hal.config().position_d_gain,
             max_current_a: max_cur_a,
             torque_enabled: true,
         };
@@ -433,6 +434,7 @@ fn run_jog(
     let hold_zero_cmd = ActuatorCmd {
         target_positions_rad: zero_q,
         position_p_gain: kp,
+        position_d_gain: hal.config().position_d_gain,
         max_current_a: max_cur_a,
         torque_enabled: true,
     };
@@ -495,6 +497,7 @@ fn run_jog(
             let move_cmd = ActuatorCmd {
                 target_positions_rad: targets,
                 position_p_gain: kp,
+                position_d_gain: hal.config().position_d_gain,
                 max_current_a: max_cur_a,
                 torque_enabled: true,
             };
@@ -504,7 +507,9 @@ fn run_jog(
                 Err(e) => {
                     emergency_stop(hal);
                     done.store(true, Ordering::Release);
-                    return Err(format!("ABORTED (HAL error) on joint [{joint_idx:02}]: {e}").into());
+                    return Err(
+                        format!("ABORTED (HAL error) on joint [{joint_idx:02}]: {e}").into(),
+                    );
                 }
             };
             moved_q = frame.joint_positions_rad[joint_idx];
@@ -542,6 +547,7 @@ fn run_jog(
         let hold_cmd = ActuatorCmd {
             target_positions_rad: hold_targets,
             position_p_gain: kp,
+            position_d_gain: hal.config().position_d_gain,
             max_current_a: max_cur_a,
             torque_enabled: true,
         };
@@ -549,14 +555,18 @@ fn run_jog(
             if estop.load(Ordering::Acquire) {
                 emergency_stop(hal);
                 done.store(true, Ordering::Release);
-                return Err(format!("E-STOP triggered during hold of joint [{joint_idx:02}]").into());
+                return Err(
+                    format!("E-STOP triggered during hold of joint [{joint_idx:02}]").into(),
+                );
             }
             match step_jog_50hz(hal, &hold_cmd) {
                 Ok(f) => moved_q = f.joint_positions_rad[joint_idx],
                 Err(e) => {
                     emergency_stop(hal);
                     done.store(true, Ordering::Release);
-                    return Err(format!("ABORTED during hold of joint [{joint_idx:02}]: {e}").into());
+                    return Err(
+                        format!("ABORTED during hold of joint [{joint_idx:02}]: {e}").into(),
+                    );
                 }
             }
         }
@@ -566,7 +576,9 @@ fn run_jog(
             if estop.load(Ordering::Acquire) {
                 emergency_stop(hal);
                 done.store(true, Ordering::Release);
-                return Err(format!("E-STOP triggered during return of joint [{joint_idx:02}]").into());
+                return Err(
+                    format!("E-STOP triggered during return of joint [{joint_idx:02}]").into(),
+                );
             }
             let alpha = 1.0 - (tick as f64 / JOG_MOVE_TICKS as f64);
             let mut targets = zero_q;
@@ -574,6 +586,7 @@ fn run_jog(
             let ret_cmd = ActuatorCmd {
                 target_positions_rad: targets,
                 position_p_gain: kp,
+                position_d_gain: hal.config().position_d_gain,
                 max_current_a: max_cur_a,
                 torque_enabled: true,
             };
@@ -607,13 +620,20 @@ fn run_jog(
     Ok(())
 }
 
-fn run_passive(hal: &mut RealHandHal, samples: usize, hz: u32) -> Result<(), Box<dyn std::error::Error>> {
+fn run_passive(
+    hal: &mut RealHandHal,
+    samples: usize,
+    hz: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
     hal.set_torque(false)?;
     let period = Duration::from_secs_f64(1.0 / hz.max(1) as f64);
     let mut prev_q: Option<[f64; NUM_JOINTS]> = None;
     let mut count = 0usize;
 
-    println!("=== PASSIVE MODE (ip={}, Torque FORCED OFF) ===", hal.resolved_host());
+    println!(
+        "=== PASSIVE MODE (ip={}, Torque FORCED OFF) ===",
+        hal.resolved_host()
+    );
     println!("Press Ctrl-C to exit.\n");
 
     loop {
@@ -649,7 +669,11 @@ fn run_passive(hal: &mut RealHandHal, samples: usize, hz: u32) -> Result<(), Box
         for i in 0..NUM_JOINTS {
             let q = frame.joint_positions_rad[i];
             let (lo, hi) = JOINT_LIMITS_RAD[i];
-            let flag = if is_within_joint_limit(i, q) { "OK " } else { "OUT" };
+            let flag = if is_within_joint_limit(i, q) {
+                "OK "
+            } else {
+                "OUT"
+            };
             let mark = if moved_idx == Some(i) { " <--" } else { "" };
             println!(
                 "  [{i:02}] {:<18} {:+.4} rad ({:+6.1} deg)  [{:+.2}, {:+.2}] [{flag}]{mark}",
@@ -893,6 +917,7 @@ fn run_sysid(
             let cmd = ActuatorCmd {
                 target_positions_rad: tgt,
                 position_p_gain: 145,
+                position_d_gain: hal.config().position_d_gain,
                 max_current_a: max_cur_a,
                 torque_enabled: true,
             };
@@ -900,12 +925,17 @@ fn run_sysid(
             cur_q = f.joint_positions_rad;
         }
 
-        let mut emit = |phase: &str, kp: u16, tgt_j: f64, hal: &mut RealHandHal| -> Result<(), Box<dyn std::error::Error>> {
+        let mut emit = |phase: &str,
+                        kp: u16,
+                        tgt_j: f64,
+                        hal: &mut RealHandHal|
+         -> Result<(), Box<dyn std::error::Error>> {
             let mut tgt = park;
             tgt[j] = tgt_j;
             let cmd = ActuatorCmd {
                 target_positions_rad: tgt,
                 position_p_gain: kp,
+                position_d_gain: hal.config().position_d_gain,
                 max_current_a: max_cur_a,
                 torque_enabled: true,
             };
@@ -916,43 +946,61 @@ fn run_sysid(
             writeln!(
                 writer,
                 "{t_s:.5},{j},{phase},{kp},{max_cur_a:.3},{:.6},{:.5},{tgt_j:.6},{:.4},{:.4},{:.4}",
-                f.joint_positions_rad[j],
-                f.joint_velocities_rad_s[j],
-                g[0],
-                g[1],
-                g[2]
+                f.joint_positions_rad[j], f.joint_velocities_rad_s[j], g[0], g[1], g[2]
             )?;
             Ok(())
         };
 
         // Phase 1: Breakaway stiction ramps (+ and -) at kp=145, 0.15 rad/s
         for _ in 0..30 {
-            if stop.load(Ordering::SeqCst) { break; }
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
             emit("hold_pre_ramp", 145, center, hal)?;
         }
         for k in 0..240 {
-            if stop.load(Ordering::SeqCst) { break; }
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
             let tgt_j = center + 0.15 * (k as f64 * 0.005);
             emit("ramp_pos", 145, tgt_j, hal)?;
         }
         for k in 1..=50 {
-            if stop.load(Ordering::SeqCst) { break; }
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
             let a = (k as f64) / 50.0;
-            emit("return_center", 145, (center + 0.18) * (1.0 - a) + center * a, hal)?;
+            emit(
+                "return_center",
+                145,
+                (center + 0.18) * (1.0 - a) + center * a,
+                hal,
+            )?;
         }
         for _ in 0..30 {
-            if stop.load(Ordering::SeqCst) { break; }
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
             emit("hold_pre_ramp_neg", 145, center, hal)?;
         }
         for k in 0..240 {
-            if stop.load(Ordering::SeqCst) { break; }
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
             let tgt_j = center - 0.15 * (k as f64 * 0.005);
             emit("ramp_neg", 145, tgt_j, hal)?;
         }
         for k in 1..=50 {
-            if stop.load(Ordering::SeqCst) { break; }
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
             let a = (k as f64) / 50.0;
-            emit("return_center", 145, (center - 0.18) * (1.0 - a) + center * a, hal)?;
+            emit(
+                "return_center",
+                145,
+                (center - 0.18) * (1.0 - a) + center * a,
+                hal,
+            )?;
         }
 
         // Phase 2: Step responses at kp = 110, 145, 250
@@ -960,33 +1008,45 @@ fn run_sysid(
             let tag_p = format!("step_pos_{kp}");
             let tag_n = format!("step_neg_{kp}");
             for _ in 0..30 {
-                if stop.load(Ordering::SeqCst) { break; }
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 emit("step_hold", kp, center, hal)?;
             }
             for _ in 0..70 {
-                if stop.load(Ordering::SeqCst) { break; }
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 emit(&tag_p, kp, center + step_amp, hal)?;
             }
             for _ in 0..70 {
-                if stop.load(Ordering::SeqCst) { break; }
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 emit(&tag_n, kp, center - step_amp, hal)?;
             }
             for _ in 0..40 {
-                if stop.load(Ordering::SeqCst) { break; }
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 emit("step_center", kp, center, hal)?;
             }
         }
 
         // Phase 3: Linear chirp 0.5 -> 2.5 Hz over 3.0 s (600 ticks @ 200 Hz) at kp=145
         for k in 0..600 {
-            if stop.load(Ordering::SeqCst) { break; }
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
             let t = (k as f64) * 0.005;
             let phi = std::f64::consts::TAU * (0.5 * t + (1.0 / 3.0) * t * t);
             let tgt_j = center + step_amp * phi.sin();
             emit("chirp_145", 145, tgt_j, hal)?;
         }
         for _ in 0..30 {
-            if stop.load(Ordering::SeqCst) { break; }
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
             emit("post_chirp", 145, center, hal)?;
         }
         writer.flush()?;

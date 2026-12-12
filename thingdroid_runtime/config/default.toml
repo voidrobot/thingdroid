@@ -1,4 +1,4 @@
-# ThingDroid Runtime configuration (Stage 1 checkpoints, Thing default locomotion mode)
+# ThingDroid Runtime configuration (Stage 2 OpMode 5 PD checkpoints, Thing default locomotion mode)
 # Optional UDS socket override (defaults to $THINGDROID_ZENOH_SOCKET -> $XDG_RUNTIME_DIR/thingdroid/zenoh.sock -> /tmp/thingdroid/zenoh.sock)
 # zenoh_socket = "/tmp/thingdroid/zenoh.sock"
 
@@ -7,10 +7,11 @@ auto_recover = true
 control_hz = 50
 
 # OpMode 5 PD (Ki=0, fixed Kp, Kd, and current limit)
-# Matched 1:1 to 200 Hz In-Situ SysID (`xc330_in_situ.json`) & fine-tuned checkpoints:
-# kp = 250, position_d_gain = 950, max_current_a = 0.80 A (soft-started from 0.20 A over 200 ms).
+# Matched 1:1 to 200 Hz In-Situ SysID (`xc330_in_situ.json`) & Stage 2 zero-base checkpoints:
+# kp = 250 (recovery), walking_kp = 320 (locomotion), kd = 950, max_current_a = 0.80 A (soft-started from 0.20 A over 500 ms).
 kp = 250
-walking_kp = 350
+walking_kp = 320
+kd = 950
 max_current_a = 0.80
 walking_max_current_a = 0.80
 
