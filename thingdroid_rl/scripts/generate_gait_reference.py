@@ -85,7 +85,7 @@ def _solve_ik_worker(
 def _bam_profile_sha256() -> str:
     bam_json = (
         Path(__file__).resolve().parents[1]
-        / "src/thingdroid_rl/actuator/params/xc330_provisional.json"
+        / "src/thingdroid_rl/actuator/params/xc330_in_situ.json"
     )
     if not bam_json.is_file():
         return "unknown"

@@ -8,7 +8,7 @@ obs_groups:
   - critic
 save_interval: 200
 experiment_name: thingdroid_recovery_spider
-run_name: rec_v2_spider_mid
+run_name: ''
 logger: tensorboard
 wandb_project: mjlab
 wandb_tags: !!python/tuple []

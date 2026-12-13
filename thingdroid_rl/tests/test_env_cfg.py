@@ -125,7 +125,7 @@ def test_locomotion_template_equivalence_and_task_tuning_overrides() -> None:
 
     # Per-task PPO runner max_iterations
     assert make_spider_rl_cfg().max_iterations == 2600
-    assert make_crab_rl_cfg().max_iterations == 2600
+    assert make_crab_rl_cfg().max_iterations == 3200
     assert make_hermit_crab_rl_cfg().max_iterations == 3200
     assert make_locomotion_rl_cfg(HERMIT_CRAB_PROFILE).max_iterations == 3200
 

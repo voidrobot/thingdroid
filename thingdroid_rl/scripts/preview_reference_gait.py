@@ -10,7 +10,11 @@ import time
 import mujoco
 import numpy as np
 
-from thingdroid_rl.actuator.xc330_bam import XC330_DEFAULT_ERROR_GAIN, XC330_PROVISIONAL_JSON
+from thingdroid_rl.actuator.xc330_bam import (
+    XC330_DEFAULT_ERROR_GAIN,
+    XC330_DEFAULT_KD_GAIN,
+    XC330_IN_SITU_JSON,
+)
 from thingdroid_rl.robot import FINGER_TIP_RADIUS_M, FINGER_TIP_SITES, THINGDROID_SCENE_XML
 from thingdroid_rl.tasks.locomotion import (
     LOCOMOTION_PROFILES,
@@ -22,13 +26,14 @@ from thingdroid_rl.tasks.locomotion import (
 CONTROL_DT = 0.02  # 50 Hz policy control rate
 SIM_DT = 0.005  # Matches ManagerBasedRlEnvCfg sim.mujoco.timestep
 BAM_VIN = 11.1
-BAM_KP_FW = 600.0
+BAM_KP_FW = 320.0
+BAM_KD_FW = 950.0
 BAM_MAX_CURRENT_A = 0.80
 
 
 def _configure_bam_opmode5_model(m: mujoco.MjModel) -> dict[str, float]:
-    """Configure CPU MuJoCo model to match BAM OpMode 5 (`xc330_provisional.json`) physics."""
-    raw = json.loads(XC330_PROVISIONAL_JSON.read_text(encoding="utf-8"))
+    """Configure CPU MuJoCo model to match BAM OpMode 5 PD (`xc330_in_situ.json`) physics."""
+    raw = json.loads(XC330_IN_SITU_JSON.read_text(encoding="utf-8"))
     kt = float(raw["kt"])
     r_ohm = float(raw["R"])
     force_limit = BAM_VIN * kt / r_ohm
@@ -45,7 +50,7 @@ def _configure_bam_opmode5_model(m: mujoco.MjModel) -> dict[str, float]:
     m.jnt_actfrclimited[1:] = 0
 
     m.dof_armature[6:] = float(raw["armature"])
-    m.dof_frictionloss[6:] = float(raw["friction_base"])
+    m.dof_frictionloss[6:] = float(raw["friction_base"]) + float(raw.get("friction_stribeck", 0.0))
     m.dof_damping[6:] = float(raw["friction_viscous"])
     m.dof_solref[6:] = [-5e4, -2e2]
     m.dof_solimp[6:] = [0.99, 0.9999, 0.001, 0.5, 2.0]
@@ -62,8 +67,11 @@ def _configure_bam_opmode5_model(m: mujoco.MjModel) -> dict[str, float]:
         "r_ohm": r_ohm,
         "force_limit": force_limit,
         "friction_base": float(raw["friction_base"]),
+        "friction_stribeck": float(raw.get("friction_stribeck", 0.0)),
+        "dtheta_stribeck": float(raw.get("dtheta_stribeck", 0.25)),
+        "alpha": float(raw.get("alpha", 2.0)),
         "load_friction_motor": float(raw["load_friction_motor"]),
-        "delay_substeps": float(max(1, round(float(raw.get("command_delay", 0.010)) / SIM_DT))),
+        "delay_substeps": float(max(1, round(float(raw.get("command_delay", 0.015)) / SIM_DT))),
     }
 
 
@@ -74,17 +82,21 @@ def _compute_bam_opmode5_torque(
     dq: np.ndarray,
     bam_p: dict[str, float],
 ) -> np.ndarray:
-    duty = (q_target - q) * BAM_KP_FW * XC330_DEFAULT_ERROR_GAIN
+    u_pd = (q_target - q) * BAM_KP_FW * XC330_DEFAULT_ERROR_GAIN - dq * BAM_KD_FW * XC330_DEFAULT_KD_GAIN
     back_emf = bam_p["kt"] * dq
-    i_drop = bam_p["r_ohm"] * BAM_MAX_CURRENT_A
-    duty = np.clip(duty, (back_emf - i_drop) / BAM_VIN, (back_emf + i_drop) / BAM_VIN)
-    duty = np.clip(duty, -1.0, 1.0)
+    i_cmd = np.clip((BAM_VIN / bam_p["r_ohm"]) * u_pd, -BAM_MAX_CURRENT_A, BAM_MAX_CURRENT_A)
+    v_applied = np.clip(back_emf + bam_p["r_ohm"] * i_cmd, -BAM_VIN, BAM_VIN)
     tau = np.clip(
-        bam_p["kt"] * (BAM_VIN * duty - back_emf) / bam_p["r_ohm"],
+        bam_p["kt"] * (v_applied - back_emf) / bam_p["r_ohm"],
         -bam_p["force_limit"],
         bam_p["force_limit"],
     )
-    m.dof_frictionloss[6:] = bam_p["friction_base"] + bam_p["load_friction_motor"] * np.abs(tau)
+    stribeck = bam_p["friction_stribeck"] * np.exp(
+        -((np.abs(dq) / bam_p["dtheta_stribeck"]) ** bam_p["alpha"])
+    )
+    m.dof_frictionloss[6:] = (
+        bam_p["friction_base"] + stribeck + bam_p["load_friction_motor"] * np.abs(tau)
+    )
     return tau
 
 

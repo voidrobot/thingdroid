@@ -12,9 +12,13 @@ from thingdroid_rl.tasks.locomotion.template import (
     build_locomotion_rl_cfg,
 )
 
-# Uses the verified Stage 1 4-zone EMA baseline defaults.
-# Override any field of `LocomotionTuningCfg` here for Crab-specific fine-tuning.
-CRAB_TUNING = LocomotionTuningCfg()
+# Strengthened standing_pose (4.0, std=0.40) and extended budget (3200 iters) to prevent
+# low-arch Crab stance from sagging into palm contact during Stand(0) / Forward / Curve.
+CRAB_TUNING = LocomotionTuningCfg(
+    standing_pose_weight=4.0,
+    standing_pose_std=0.40,
+    max_iterations=3200,
+)
 
 
 def make_crab_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:

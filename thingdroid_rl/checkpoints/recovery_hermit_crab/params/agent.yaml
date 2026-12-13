@@ -8,12 +8,12 @@ obs_groups:
   - critic
 save_interval: 200
 experiment_name: thingdroid_recovery_hermit_crab
-run_name: rec_v3_hermit_crab_final
+run_name: ''
 logger: tensorboard
 wandb_project: mjlab
 wandb_tags: !!python/tuple []
 resume: true
-load_run: 2026-12-08_20-18-34_rec_v3_hermit_crab_mid
+load_run: 2026-12-13_05-08-47
 load_checkpoint: model_999.pt
 clip_actions: null
 upload_model: true

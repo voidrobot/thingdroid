@@ -8,7 +8,7 @@ obs_groups:
   - critic
 save_interval: 200
 experiment_name: thingdroid_hermit_crab
-run_name: hermit_crab_v4_standing_pose
+run_name: ''
 logger: tensorboard
 wandb_project: mjlab
 wandb_tags: !!python/tuple []
