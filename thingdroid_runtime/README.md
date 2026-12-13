@@ -1,6 +1,6 @@
 # ThingDroid Runtime (`thingdroid_runtime`)
 
-ThingDroid(Allegro Hand V6 Force 오른손, 20 DOF)를 구동하는 Rust 기반 50 Hz 제어 런타임이다. ROS 없이 **Zenoh** 기반 노드 분리 구조와 **HAL(`RobotHal`)** 추상화로 MuJoCo 시뮬레이터와 실물 하드웨어(플레이스홀더)를 동일 제어 루프로 운용한다.
+ThingDroid(Allegro Hand V6 Force 오른손, 20 DOF)를 구동하는 Rust 기반 50 Hz 제어 런타임이다. ROS 없이 **Zenoh** 기반 노드 분리 구조와 **HAL(`RobotHal`)** 추상화로 MuJoCo 시뮬레이터(`SimHal`)와 실물 하드웨어(`RealHandHal`, `ah_v6_core` UDP 300 Hz OpMode 5 PD)를 동일 제어 루프로 운용한다.
 
 ---
 
@@ -11,9 +11,9 @@ thingdroid-ipcd (독립 Zenoh UDS + Shared Memory 라우터 데몬)
    ▲
    ├── thingdroid-teleop (Xbox gilrs / Keyboard crossterm) ──► td/cmd/vel, td/cmd/mode
    ├── thingdroid-falld  (독립 전복·착지 감지) ◄── td/sensors (50 Hz) / ──► td/safety/fall (0.5s 워치독)
-   └── thingdroid-robotd (50 Hz FSM + ONNX ort)
-          └── RobotHal ──► SimHal (HalHello/HalStep RPC) ──► sim/mujoco_sim_node.py (MuJoCo + OpMode 5)
-                       └── RealHandHal (ah_v6_core UDP 300 Hz 플레이스홀더)
+   └── thingdroid-robotd (50 Hz FSM + ONNX ort, OpMode 5 PD kp=250/320 kd=950 0.80A)
+          └── RobotHal ──► SimHal (HalHello/HalStep RPC) ──► sim/mujoco_sim_node.py (MuJoCo + xc330_in_situ.json)
+                       └── RealHandHal (ah_v6_core UDP 300 Hz, #[cfg(has_ah_v6_core)])
 ```
 
 - **초기 자세 및 기본 보행 모드**: 부팅 시 `IdleLimp` 상태로 **모든 손가락을 펼치고(`q = 0`) 손바닥을 바닥에 수평 밀착**한 상태에서 시작하며, 기본 보행 모드는 `Thing`다 (보행 4종 + 복구 4종 = 총 8개 ONNX 정책 사전 로드).
@@ -68,9 +68,14 @@ thingdroid/thingdroid_runtime/target/debug/thingdroid-teleop
 
 ---
 
-## 4. MuJoCo GUI 전 시나리오 E2E 자동 검증
+## 4. MuJoCo 전 시나리오 E2E 자동 검증
 
 ```bash
+# GUI 활성 실행
 uv run --project thingdroid/thingdroid_rl --with eclipse-zenoh \
   python thingdroid/thingdroid_runtime/sim/e2e_scenario_test.py
+
+# 헤드리스 CI/SSH 검증 실행
+uv run --project thingdroid/thingdroid_rl --with eclipse-zenoh \
+  python thingdroid/thingdroid_runtime/sim/e2e_scenario_test.py --headless
 ```
