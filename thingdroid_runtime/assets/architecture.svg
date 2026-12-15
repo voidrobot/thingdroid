@@ -1,0 +1,229 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 580" width="1200" height="580" role="img" aria-label="thingdroid_runtime Architecture">
+  <defs>
+    <style>
+      .font-sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+      .col-title { font-size: 12px; font-weight: 700; letter-spacing: 1.2px; fill: #546E7A; }
+      .card-title { font-size: 15px; font-weight: 700; fill: #1E293B; }
+      .card-title-inv { font-size: 16px; font-weight: 700; fill: #FFFFFF; }
+      .card-sub { font-size: 12px; font-weight: 500; fill: #546E7A; }
+      .card-sub-inv { font-size: 12px; font-weight: 500; fill: #D9F2F3; }
+      .wire-label { font-size: 11px; font-weight: 600; fill: #FFFFFF; }
+      .wire-label-dark { font-size: 11px; font-weight: 700; fill: #263238; }
+      .wire { fill: none; stroke: #37474F; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+      .wire-teal { fill: none; stroke: #00797E; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+      .wire-amber { fill: none; stroke: #D99B00; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+    <marker id="arrow-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#37474F" />
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#00797E" />
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#D99B00" />
+    </marker>
+  </defs>
+
+  <!-- Crisp White Canvas (safe on GitHub Light & Dark themes) -->
+  <rect x="2" y="2" width="1196" height="576" rx="16" fill="#FFFFFF" stroke="#E2E8EC" stroke-width="1.5" />
+
+  <!-- Subtle Technical Dot Grid -->
+  <g fill="#E5ECEF">
+    <circle cx="40" cy="40" r="1.2" /><circle cx="1160" cy="40" r="1.2" />
+    <circle cx="40" cy="540" r="1.2" /><circle cx="1160" cy="540" r="1.2" />
+  </g>
+
+  <!-- ========================================================= -->
+  <!-- COLUMN 1: INPUT ABSTRACTION                               -->
+  <!-- ========================================================= -->
+  <rect x="32" y="34" width="266" height="512" rx="14" fill="#F6F9FA" stroke="#D7E2E7" stroke-width="1.5" />
+  <text x="52" y="64" class="font-sans col-title">INPUT ABSTRACTION</text>
+
+  <!-- Xbox Controller Card -->
+  <rect x="52" y="88" width="226" height="104" rx="10" fill="#FFFFFF" stroke="#CFDCE1" stroke-width="1.5" />
+  <!-- Flat Gamepad Icon -->
+  <g transform="translate(74, 114)">
+    <rect x="0" y="6" width="54" height="32" rx="14" fill="#37474F" />
+    <circle cx="15" cy="22" r="5" fill="#546E7A" />
+    <path d="M15 18.5 V25.5 M11.5 22 H18.5" stroke="#ECEFF1" stroke-width="1.8" stroke-linecap="round" />
+    <circle cx="39" cy="18" r="2.2" fill="#F2C12E" />
+    <circle cx="44" cy="22" r="2.2" fill="#E57373" />
+    <circle cx="39" cy="26" r="2.2" fill="#4DB6AC" />
+    <circle cx="34" cy="22" r="2.2" fill="#64B5F6" />
+  </g>
+  <text x="142" y="135" class="font-sans card-title">Xbox Controller</text>
+  <text x="142" y="155" class="font-mono card-sub">gilrs · Wireless</text>
+
+  <!-- Keyboard Card (Arduino-style keycap grid) -->
+  <rect x="52" y="210" width="226" height="104" rx="10" fill="#FFFFFF" stroke="#CFDCE1" stroke-width="1.5" />
+  <g transform="translate(72, 238)">
+    <rect x="0" y="0" width="58" height="36" rx="5" fill="#B0BEC5" stroke="#78909C" stroke-width="1.2" />
+    <g fill="#546E7A">
+      <rect x="5" y="5" width="7" height="6" rx="1" /><rect x="14" y="5" width="7" height="6" rx="1" />
+      <rect x="23" y="5" width="7" height="6" rx="1" /><rect x="32" y="5" width="7" height="6" rx="1" />
+      <rect x="41" y="5" width="12" height="6" rx="1" />
+      <rect x="5" y="14" width="9" height="6" rx="1" /><rect x="16" y="14" width="7" height="6" rx="1" />
+      <rect x="25" y="14" width="7" height="6" rx="1" /><rect x="34" y="14" width="7" height="6" rx="1" />
+      <rect x="43" y="14" width="10" height="6" rx="1" />
+      <rect x="5" y="23" width="10" height="6" rx="1" /><rect x="17" y="23" width="24" height="6" rx="1" />
+      <rect x="43" y="23" width="10" height="6" rx="1" />
+    </g>
+  </g>
+  <text x="142" y="257" class="font-sans card-title">Keyboard</text>
+  <text x="142" y="277" class="font-mono card-sub">crossterm · TUI</text>
+
+  <!-- Merge Wires into thingdroid-teleop -->
+  <path d="M 165 192 V 202 Q 165 206 169 206 H 286 Q 290 206 290 210 V 350 Q 290 356 284 356 H 171 Q 165 356 165 362 V 396" class="wire" marker-end="url(#arrow-dark)" />
+  <path d="M 165 314 V 396" class="wire" />
+
+  <!-- thingdroid-teleop Node -->
+  <rect x="52" y="402" width="226" height="106" rx="10" fill="#2B363C" />
+  <rect x="52" y="402" width="6" height="106" rx="3" fill="#00878F" />
+  <text x="72" y="438" class="font-mono card-title-inv">thingdroid-teleop</text>
+  <text x="72" y="460" class="font-sans card-sub-inv">Auto-selects Xbox / Keyboard</text>
+  <rect x="72" y="472" width="144" height="22" rx="5" fill="#00797E" />
+  <text x="82" y="487" class="font-mono wire-label">td/cmd/vel · mode</text>
+
+  <!-- ========================================================= -->
+  <!-- COLUMN 2: CONTROL CORE (ZENOH IPC)                        -->
+  <!-- ========================================================= -->
+  <rect x="366" y="34" width="468" height="512" rx="14" fill="#EFF7F8" stroke="#AED6D9" stroke-width="1.5" />
+  <text x="388" y="64" class="font-sans col-title" style="fill:#00696E;">CONTROL CORE</text>
+  <!-- Zenoh IPC Pill -->
+  <rect x="646" y="47" width="168" height="24" rx="12" fill="#00797E" />
+  <text x="660" y="63" class="font-mono wire-label">Zenoh IPC (UDS+SHM)</text>
+
+  <!-- 8 ONNX Policies Card (Top of Center) -->
+  <rect x="394" y="88" width="412" height="104" rx="10" fill="#FFFFFF" stroke="#B2D8DA" stroke-width="1.5" />
+  <rect x="394" y="88" width="6" height="104" rx="3" fill="#00797E" />
+  <!-- Neural Net / ONNX Icon -->
+  <g transform="translate(418, 114)">
+    <rect x="0" y="0" width="52" height="52" rx="10" fill="#E0F2F1" />
+    <line x1="15" y1="16" x2="37" y2="16" stroke="#00797E" stroke-width="1.6" />
+    <line x1="15" y1="16" x2="37" y2="36" stroke="#00797E" stroke-width="1.6" />
+    <line x1="15" y1="36" x2="37" y2="16" stroke="#00797E" stroke-width="1.6" />
+    <line x1="15" y1="36" x2="37" y2="36" stroke="#00797E" stroke-width="1.6" />
+    <circle cx="15" cy="16" r="4.2" fill="#00797E" />
+    <circle cx="15" cy="36" r="4.2" fill="#00797E" />
+    <circle cx="37" cy="16" r="4.2" fill="#00797E" />
+    <circle cx="37" cy="36" r="4.2" fill="#00797E" />
+  </g>
+  <text x="484" y="128" class="font-sans card-title">8 Preloaded ONNX Policies</text>
+  <text x="484" y="149" class="font-sans card-sub" style="font-size:11px;">4 Locomotion + 4 Recovery (Thing, Crab, Spider, HermitCrab)</text>
+  <text x="484" y="169" class="font-mono card-sub">ort (ONNX Runtime) · embedded obs normalizer</text>
+
+  <!-- Main Hero Node: thingdroid-robotd (50 Hz FSM) -->
+  <rect x="394" y="236" width="412" height="132" rx="12" fill="#00797E" />
+  <text x="418" y="270" class="font-mono card-title-inv" style="font-size:18px;">thingdroid-robotd</text>
+  <rect x="634" y="252" width="150" height="24" rx="6" fill="#005A5E" />
+  <text x="709" y="268" text-anchor="middle" class="font-mono wire-label">50 Hz Control Loop</text>
+  <text x="418" y="294" class="font-sans card-sub-inv">Deterministic 7-State FSM Orchestrator</text>
+
+  <!-- FSM State Chips -->
+  <g transform="translate(418, 308)">
+    <rect x="0" y="0" width="66" height="22" rx="4" fill="#FFFFFF" fill-opacity="0.16" />
+    <text x="9" y="15" class="font-mono wire-label">IdleLimp</text>
+
+    <rect x="72" y="0" width="64" height="22" rx="4" fill="#FFFFFF" fill-opacity="0.24" />
+    <text x="80" y="15" class="font-mono wire-label">Walking</text>
+
+    <rect x="142" y="0" width="88" height="22" rx="4" fill="#FFFFFF" fill-opacity="0.16" />
+    <text x="149" y="15" class="font-mono wire-label">Transition</text>
+
+    <rect x="236" y="0" width="76" height="22" rx="4" fill="#FFFFFF" fill-opacity="0.16" />
+    <text x="244" y="15" class="font-mono wire-label">Recover</text>
+
+    <rect x="318" y="0" width="48" height="22" rx="4" fill="#F2C12E" />
+    <text x="326" y="15" class="font-mono wire-label-dark">Fault</text>
+  </g>
+  <text x="418" y="352" class="font-mono card-sub-inv">OpMode 5 PD · kp=250/320 · kd=950 · 0.80 A</text>
+
+  <!-- thingdroid-falld Card (Bottom of Center, Amber Safety Accent) -->
+  <rect x="394" y="416" width="412" height="96" rx="10" fill="#FFFFFF" stroke="#E8D28A" stroke-width="1.5" />
+  <rect x="394" y="416" width="6" height="96" rx="3" fill="#F2C12E" />
+  <!-- Safety Shield Icon -->
+  <g transform="translate(418, 438)">
+    <rect x="0" y="0" width="52" height="52" rx="10" fill="#FEF6DA" />
+    <path d="M26 10 L40 16 V27 C40 35 33.5 41 26 43 C18.5 41 12 35 12 27 V16 Z" fill="#F2C12E" />
+    <path d="M26 19 V29" stroke="#263238" stroke-width="3" stroke-linecap="round" />
+    <circle cx="26" cy="34.5" r="1.8" fill="#263238" />
+  </g>
+  <text x="484" y="454" class="font-mono card-title">thingdroid-falld</text>
+  <text x="484" y="475" class="font-sans card-sub">Independent fall &amp; landing detector</text>
+  <text x="484" y="495" class="font-mono card-sub">0.5 s watchdog · E-Stop &amp; NaN guard</text>
+
+  <!-- Internal Center Wires -->
+  <!-- Policies <-> robotd -->
+  <path d="M 600 198 V 230" class="wire-teal" marker-start="url(#arrow-teal)" marker-end="url(#arrow-teal)" />
+  <rect x="612" y="203" width="118" height="20" rx="4" fill="#D9F0F1" />
+  <text x="620" y="217" class="font-mono wire-label-dark">obs → q_target</text>
+
+  <!-- robotd -> falld (sensors) -->
+  <path d="M 520 368 V 410" class="wire" marker-end="url(#arrow-dark)" />
+  <rect x="424" y="380" width="86" height="20" rx="4" fill="#E3ECEF" />
+  <text x="433" y="394" class="font-mono wire-label-dark">td/sensors</text>
+
+  <!-- falld -> robotd (safety/fall) -->
+  <path d="M 680 416 V 374" class="wire-amber" marker-end="url(#arrow-amber)" />
+  <rect x="690" y="380" width="112" height="20" rx="4" fill="#FEF3C7" />
+  <text x="699" y="394" class="font-mono wire-label-dark">td/safety/fall</text>
+
+  <!-- ========================================================= -->
+  <!-- COLUMN 3: HARDWARE ABSTRACTION (HAL)                      -->
+  <!-- ========================================================= -->
+  <rect x="902" y="34" width="266" height="512" rx="14" fill="#F6F9FA" stroke="#D7E2E7" stroke-width="1.5" />
+  <text x="922" y="64" class="font-sans col-title">HARDWARE ABSTRACTION</text>
+
+  <!-- RobotHal Interface Bar -->
+  <rect x="922" y="260" width="226" height="84" rx="10" fill="#2B363C" />
+  <rect x="922" y="260" width="6" height="84" rx="3" fill="#00878F" />
+  <text x="942" y="294" class="font-mono card-title-inv">RobotHal Trait</text>
+  <text x="942" y="316" class="font-sans card-sub-inv">Unified 20-DOF + IMU interface</text>
+  <text x="942" y="333" class="font-mono card-sub-inv">--backend sim | real</text>
+
+  <!-- SimHal Card (Top Right) -->
+  <rect x="922" y="88" width="226" height="114" rx="10" fill="#FFFFFF" stroke="#CFDCE1" stroke-width="1.5" />
+  <!-- 3D Cube / Sim Icon -->
+  <g transform="translate(940, 118)">
+    <rect x="0" y="0" width="46" height="46" rx="9" fill="#E0F2F1" />
+    <polygon points="23,9 36,16 36,30 23,37 10,30 10,16" fill="none" stroke="#00797E" stroke-width="2.2" stroke-linejoin="round" />
+    <path d="M10 16 L23 23 L36 16 M23 23 V37" fill="none" stroke="#00797E" stroke-width="2" />
+  </g>
+  <text x="998" y="130" class="font-mono card-title">SimHal</text>
+  <text x="998" y="150" class="font-sans card-sub">MuJoCo Simulator</text>
+  <text x="998" y="168" class="font-mono card-sub">BAM · Zenoh RPC</text>
+
+  <!-- RealHandHal Card (Bottom Right) -->
+  <rect x="922" y="398" width="226" height="114" rx="10" fill="#FFFFFF" stroke="#CFDCE1" stroke-width="1.5" />
+  <!-- Stylized 5-Finger Hand Icon -->
+  <g transform="translate(940, 428)">
+    <rect x="0" y="0" width="46" height="46" rx="9" fill="#ECEFF1" />
+    <rect x="13" y="23" width="20" height="14" rx="5" fill="#2B363C" />
+    <rect x="13" y="11" width="3.6" height="14" rx="1.8" fill="#2B363C" />
+    <rect x="18.5" y="8" width="3.6" height="17" rx="1.8" fill="#2B363C" />
+    <rect x="24" y="9" width="3.6" height="16" rx="1.8" fill="#2B363C" />
+    <rect x="29.5" y="12" width="3.6" height="13" rx="1.8" fill="#2B363C" />
+    <rect x="7" y="23" width="8" height="3.6" rx="1.8" transform="rotate(-32 7 23)" fill="#00797E" />
+  </g>
+  <text x="994" y="440" class="font-mono card-title">RealHandHal</text>
+  <text x="994" y="460" class="font-sans card-sub">Allegro Hand V6</text>
+  <text x="994" y="478" class="font-mono card-sub" style="font-size:11px;">ah_v6_core · 300 Hz</text>
+
+  <!-- Branching Wires inside HAL -->
+  <path d="M 1035 254 V 208" class="wire-teal" marker-start="url(#arrow-teal)" marker-end="url(#arrow-teal)" />
+  <path d="M 1035 350 V 392" class="wire-teal" marker-start="url(#arrow-teal)" marker-end="url(#arrow-teal)" />
+
+  <!-- ========================================================= -->
+  <!-- INTER-COLUMN ROUTING WIRES (Orthogonal Rounded Corners)   -->
+  <!-- ========================================================= -->
+  <!-- teleop -> robotd -->
+  <path d="M 278 455 H 322 Q 332 455 332 445 V 312 Q 332 302 342 302 H 388" class="wire-teal" marker-end="url(#arrow-teal)" />
+  <rect x="304" y="362" width="56" height="22" rx="5" fill="#00797E" />
+  <text x="313" y="377" class="font-mono wire-label">Zenoh</text>
+
+  <!-- robotd <-> RobotHal -->
+  <path d="M 812 302 H 916" class="wire-teal" marker-start="url(#arrow-teal)" marker-end="url(#arrow-teal)" />
+  <rect x="836" y="274" width="60" height="20" rx="4" fill="#00797E" />
+  <text x="845" y="288" class="font-mono wire-label">50 Hz</text>
+</svg>
