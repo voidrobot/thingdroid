@@ -1,18 +1,20 @@
 # ThingDroid
 
 <p align="center">
-  <img src="assets/thingdroid.jpeg" alt="ThingDroid" width="280" />
+  <img src="assets/thingdroid.jpeg" alt="ThingDroid" width="160" />
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12" />
-  <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2024" />
-  <img src="https://img.shields.io/badge/Simulator-MuJoCo%20%2F%20mjlab-2F6F4E?style=flat-square" alt="MuJoCo / mjlab" />
-  <img src="https://img.shields.io/badge/Inference-ONNX%20Runtime-005CED?style=flat-square&logo=onnx&logoColor=white" alt="ONNX Runtime" />
-  <img src="https://img.shields.io/badge/IPC-Zenoh-4B5563?style=flat-square" alt="Zenoh" />
+  <img src="https://img.shields.io/badge/Hardware-Allegro%20Hand%20V6%20(20--DOF)-1F2937?style=flat-square" alt="Allegro Hand V6" />
+  <img src="https://img.shields.io/badge/Sim2Real-Zero--Shot-2F6F4E?style=flat-square" alt="Zero-Shot Sim2Real" />
+  <img src="https://img.shields.io/badge/Control-50%20Hz%20%C2%B7%20No%20ROS-0F766E?style=flat-square" alt="50 Hz No ROS" />
+  <img src="https://img.shields.io/badge/RL-mjlab%20%C2%B7%20PPO-3776AB?style=flat-square" alt="mjlab PPO" />
+  <img src="https://img.shields.io/badge/Runtime-Rust%20%C2%B7%20ONNX-005CED?style=flat-square" alt="Rust ONNX" />
 </p>
 
 5-finger omnidirectional locomotion and autonomous fall recovery on an Allegro Hand. Trained via reference-guided RL in MuJoCo and deployed zero-shot to hardware.
+
+Started as a side project for fun: I was developing firmware for the Allegro Hand V6 and needed an application to test it on.
 
 | Simulation | Real-World |
 | :---: | :---: |
