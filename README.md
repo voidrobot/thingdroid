@@ -16,7 +16,7 @@
 
 | Simulation | Real-World |
 | :---: | :---: |
-| [![Simulation](https://img.youtube.com/vi/1dQzkrol9ag/hqdefault.jpg)](https://youtu.be/1dQzkrol9ag) | [![Real-World](https://img.youtube.com/vi/lsx4_muodtw/hqdefault.jpg)](https://youtu.be/lsx4_muodtw) |
+| [![Simulation](assets/thumb_sim.jpg)](https://youtu.be/1dQzkrol9ag) | [![Real-World](assets/thumb_real.jpg)](https://youtu.be/lsx4_muodtw) |
 
 ## Locomotion Modes
 
