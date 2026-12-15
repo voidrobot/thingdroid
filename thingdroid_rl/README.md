@@ -37,7 +37,7 @@ uv run --project thingdroid_rl play Mjlab-Locomotion-Spider-ThingDroid \
 Each checkpoint directory contains the PyTorch checkpoint (`.pt`), exported ONNX policy with embedded observation normalizer (`policy.onnx`), and training configs (`params/`).
 
 > [!NOTE]
-> `Crab` and `HermitCrab` policies are simulation-only (WIP). They currently exhibit instability on physical hardware due to unresolved sim-to-real transfer issues and are not yet validated for real-hand deployment.
+> `Spider` and `HermitCrab` policies are simulation-only (WIP). They currently exhibit instability on physical hardware due to unresolved sim-to-real transfer issues and are not yet validated for real-hand deployment.
 
 ## Training
 
