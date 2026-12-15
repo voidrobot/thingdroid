@@ -1,4 +1,4 @@
-# ThingDroid
+# thingdroid
 
 <p align="center">
   <img src="assets/thingdroid.jpeg" alt="ThingDroid" width="160" />
@@ -22,12 +22,12 @@ Started as a side project for fun: I was developing firmware for the Allegro Han
 
 ## Locomotion Modes
 
-| Mode | Stance | Status |
-| :--- | :--- | :--- |
-| `Thing` | Upright palm-forward stance | Simulation + Real Hardware |
-| `Crab` | Wide lateral stance | Simulation + Real Hardware |
-| `Spider` | Radial symmetric stance | Simulation only (WIP) |
-| `HermitCrab` | Compact high-arch stance | Simulation only (WIP) |
+Each mode pairs an omnidirectional locomotion policy with a matching fall-recovery policy and supports live mode switching.
+
+- **`Thing`** (`Sim + Hardware`) — Inspired by the signature pose of Thing from *The Addams Family*.
+- **`Crab`** (`Sim + Hardware`) — Modeled after a crab's wide lateral posture.
+- **`Spider`** (`Sim only, WIP`) — Modeled after a spider's radial posture.
+- **`HermitCrab`** (`Sim only, WIP`) — Modeled after a hermit crab's compact, arched posture.
 
 ## Packages
 
