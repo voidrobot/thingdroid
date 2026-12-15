@@ -14,7 +14,7 @@
 
 5-finger omnidirectional locomotion and autonomous fall recovery on an Allegro Hand. Trained via reference-guided RL in MuJoCo and deployed zero-shot to hardware.
 
-Started as a side project for fun: I was developing firmware for the Allegro Hand V6 and needed an application to test it on.
+Writing firmware for the Allegro Hand V6 and needed a testbed. So I taught it to walk.
 
 | Simulation | Real-World |
 | :---: | :---: |
