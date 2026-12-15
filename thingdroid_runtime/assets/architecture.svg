@@ -45,7 +45,7 @@
     <circle cx="37" cy="24" r="2.2" fill="#4DB6AC" />
     <circle cx="32" cy="20" r="2.2" fill="#64B5F6" />
   </g>
-  <text x="134" y="127" class="font-sans card-title">Xbox</text>
+  <text x="130" y="127" class="font-sans card-title" style="font-size:14px;">Xbox Controller</text>
 
   <!-- Keyboard Card -->
   <rect x="50" y="182" width="216" height="84" rx="10" fill="#FFFFFF" stroke="#CFDCE1" stroke-width="1.5" />
