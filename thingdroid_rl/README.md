@@ -1,6 +1,13 @@
 # thingdroid_rl
 
-RL training and ONNX export package for 5-finger locomotion and fall recovery on the Allegro Hand V6 Force right hand (`20 DOF`), built on `mjlab` and `BAM`.
+RL training and ONNX export package for 5-finger locomotion and fall recovery on the Allegro Hand, built on `mjlab` and `BAM`.
+
+## Method
+
+Policies are trained in two stages for zero-shot sim-to-real transfer:
+
+1. **Reference Trajectory Generation**: Analytical damped least-squares inverse kinematics (DLS-IK) refined via Cross-Entropy Method (CEM) trajectory optimization under GPU MuJoCo + BAM dynamics produces dynamically feasible gait cycles (locomotion) and keyframe waypoints (recovery).
+2. **Reference-Guided RL**: PPO with asymmetric actor-critic observations tracks the CEM references while optimizing task objectives under curriculum scheduling, domain randomization (friction, mass/CoM, actuator parameters), and a system-identified BAM actuator model.
 
 Run all commands below from the `thingdroid/` repository root.
 
@@ -63,9 +70,3 @@ uv run --project thingdroid_rl ruff check thingdroid_rl
 uv run --project thingdroid_rl pytest thingdroid_rl/tests -v
 ```
 
-## Specifications
-
-- **Robot**: `allegro_hand_v6_f_right` (`20 DOF`, 18 tactile pads, BNO055 IMU, `1.2072 kg` nominal / `1.153 kg` measured).
-- **Actuator**: `DYNAMIXEL XC330-T288-T` (`11.1 V`, `0.92 N·m` stall, `288.35:1`), modeled via `BAM` (`actuator/params/xc330_in_situ.json`).
-- **Control**: `50 Hz` (`dt = 0.005 s`, `decimation = 4`), `1.00 Hz` gait frequency, `OpMode 5` PD (`Ki = 0`, locomotion `kp = 320` / recovery `kp = 250`, `kd = 950`, `0.80 A` limit, `15 ms` delay).
-- **Policy I/O**: Locomotion `71D -> 20D` (`action_scale = 0.5`); Recovery `66D -> 20D` (`action_scale = 1.5`).
