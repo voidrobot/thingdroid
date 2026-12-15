@@ -9,11 +9,9 @@ Policies are trained in two stages for zero-shot sim-to-real transfer:
 1. **Reference Trajectory Generation**: Analytical damped least-squares inverse kinematics (DLS-IK) refined via Cross-Entropy Method (CEM) trajectory optimization under GPU MuJoCo + BAM dynamics produces dynamically feasible gait cycles (locomotion) and keyframe waypoints (recovery).
 2. **Reference-Guided RL**: PPO with asymmetric actor-critic observations tracks the CEM references while optimizing task objectives under curriculum scheduling, domain randomization (friction, mass/CoM, actuator parameters), and a system-identified BAM actuator model.
 
-Run all commands below from the `thingdroid/` repository root.
-
 ## Quickstart
 
-Requires a CUDA GPU, `uv`, and Python `>=3.12, <3.13`.
+Requires a CUDA GPU, `uv`, and Python `>=3.12, <3.13`. Run all commands below from the `thingdroid/` repository root.
 
 ```bash
 uv sync --project thingdroid_rl
