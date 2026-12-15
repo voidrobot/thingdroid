@@ -26,7 +26,7 @@
   </defs>
 
   <!-- Crisp White Canvas -->
-  <rect x="2" y="2" width="1156" height="496" rx="16" fill="#FFFFFF" stroke="#E2E8EC" stroke-width="1.5" />
+  <rect x="0" y="0" width="1160" height="500" rx="16" fill="#FFFFFF" />
 
   <!-- ========================================================= -->
   <!-- COLUMN 1: INPUT                                           -->
