@@ -1,18 +1,21 @@
 # thingdroid_runtime
 
-Control runtime for the Allegro Hand. Runs the same control loop over simulation and physical hardware through a shared `RobotHal` interface.
+Control runtime for the Allegro Hand. Runs the same control loop over simulation and physical hardware.
 
 Run all commands below from the `thingdroid/` repository root.
 
 ## Build
 
+Sync `thingdroid_rl` first (provides `libonnxruntime.so` for `thingdroid-robotd` and MuJoCo for simulation), or set `ORT_DYLIB_PATH`:
+
 ```bash
+uv sync --project thingdroid_rl
 cargo build --manifest-path thingdroid_runtime/Cargo.toml --workspace --bins
 ```
 
 ## Run (Simulation)
 
-Start each process in its own terminal from `thingdroid/`:
+Start each process in its own terminal:
 
 ```bash
 # Zenoh UDS + Shared Memory router
@@ -35,7 +38,7 @@ thingdroid_runtime/target/debug/thingdroid-teleop
 
 ## Run (Hardware)
 
-Requires `ah_v6_core` at build time (`#[cfg(has_ah_v6_core)]`).
+Requires `ah_v6_core` at build time.
 
 ```bash
 # Passive check: encoders, BNO055 IMU, and UDP RTT (`passive`, `imu`, `jog`, `sysid`, `imu-log`)
