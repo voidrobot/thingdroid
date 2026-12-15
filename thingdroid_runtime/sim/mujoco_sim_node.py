@@ -242,16 +242,17 @@ class MuJoCoSimNode:
 
 
 def main() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description="ThingDroid MuJoCo HAL simulator node.")
     parser.add_argument("--socket", default=default_socket_path())
     parser.add_argument("--headless", action="store_true", help="Disable MuJoCo GUI viewer.")
     parser.add_argument(
         "--scene-xml",
-        default="thingdroid/thingdroid_rl/src/thingdroid_rl/robot/allegro_v6/scene.xml",
+        default=str(repo_root / "thingdroid_rl/src/thingdroid_rl/robot/allegro_v6/scene.xml"),
     )
     parser.add_argument(
         "--bam-json",
-        default="thingdroid/thingdroid_rl/src/thingdroid_rl/actuator/params/xc330_in_situ.json",
+        default=str(repo_root / "thingdroid_rl/src/thingdroid_rl/actuator/params/xc330_in_situ.json"),
     )
     args = parser.parse_args()
 

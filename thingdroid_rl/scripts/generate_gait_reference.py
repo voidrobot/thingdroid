@@ -5,8 +5,8 @@ kinematic backbone and optimizes a low-dimensional 22D per-finger foot-trajector
 vector via Cross-Entropy Method (CEM) directly under GPU MuJoCo + BAM OpMode 5 dynamics.
 
 Usage:
-    uv run --project thingdroid/thingdroid_rl python \\
-        thingdroid/thingdroid_rl/scripts/generate_gait_reference.py --profile spider --seed 42
+    uv run --project thingdroid_rl python \\
+        thingdroid_rl/scripts/generate_gait_reference.py --profile spider --seed 42
 """
 
 from __future__ import annotations

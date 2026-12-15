@@ -151,7 +151,7 @@ struct Args {
     #[arg(
         long,
         global = true,
-        default_value = "thingdroid/thingdroid_runtime/config/default.toml"
+        default_value = "thingdroid_runtime/config/default.toml"
     )]
     config: PathBuf,
     /// Optional hand IP override (defaults to `auto` local subnet discovery).

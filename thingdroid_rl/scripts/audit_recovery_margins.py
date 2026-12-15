@@ -6,8 +6,8 @@ Compares exact per-term `RewardManager` step rewards between:
 2. Clean upright home hold vs upright jitter (`±0.10` alternating action) during the settling window.
 
 Usage:
-    uv run --project thingdroid/thingdroid_rl python \
-        thingdroid/thingdroid_rl/scripts/audit_recovery_margins.py --profile hermit_crab
+    uv run --project thingdroid_rl python \
+        thingdroid_rl/scripts/audit_recovery_margins.py --profile hermit_crab
 """
 
 from __future__ import annotations

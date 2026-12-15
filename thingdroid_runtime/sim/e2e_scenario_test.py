@@ -85,13 +85,14 @@ def main() -> None:
     parser.add_argument("--headless", action="store_true", help="Run MuJoCo without GUI.")
     args = parser.parse_args()
 
-    ws = Path(__file__).resolve().parents[3]
-    rt_bin = ws / "thingdroid/thingdroid_runtime/target/debug"
+    repo_root = Path(__file__).resolve().parents[2]
+    rt_bin = repo_root / "thingdroid_runtime/target/debug"
     ipcd_bin = rt_bin / "thingdroid-ipcd"
     robotd_bin = rt_bin / "thingdroid-robotd"
     falld_bin = rt_bin / "thingdroid-falld"
-    sim_script = ws / "thingdroid/thingdroid_runtime/sim/mujoco_sim_node.py"
-    cfg_path = ws / "thingdroid/thingdroid_runtime/config/default.toml"
+    sim_script = repo_root / "thingdroid_runtime/sim/mujoco_sim_node.py"
+    cfg_path = repo_root / "thingdroid_runtime/config/default.toml"
+    rl_project = repo_root / "thingdroid_rl"
     socket_path = f"/tmp/thingdroid_e2e_{os.getpid()}.sock"
 
     env = os.environ.copy()
@@ -135,7 +136,7 @@ def main() -> None:
             "uv",
             "run",
             "--project",
-            "thingdroid/thingdroid_rl",
+            str(rl_project),
             "--with",
             "eclipse-zenoh",
             "python",

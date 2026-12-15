@@ -5,8 +5,8 @@ gaits and failure modes (standing still under moving command, jittering while st
 at both early (iter 0) and late (iter 1400) curriculum stages.
 
 Usage:
-    uv run --project thingdroid/thingdroid_rl python \
-        thingdroid/thingdroid_rl/scripts/audit_reward_margins.py --profile spider
+    uv run --project thingdroid_rl python \
+        thingdroid_rl/scripts/audit_reward_margins.py --profile spider
 """
 
 from __future__ import annotations

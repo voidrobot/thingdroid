@@ -58,8 +58,9 @@ fn find_ort_dylib(configured: Option<&Path>) -> Option<PathBuf> {
             return Some(pb);
         }
     }
-    // Scan known `thingdroid_rl/.venv` locations relative to workspace or crate dir.
+    // Scan known `thingdroid_rl/.venv` locations relative to repo root, workspace, or crate dir.
     for dir in [
+        "thingdroid_rl/.venv/lib/python3.12/site-packages/onnxruntime/capi",
         "thingdroid/thingdroid_rl/.venv/lib/python3.12/site-packages/onnxruntime/capi",
         "../thingdroid_rl/.venv/lib/python3.12/site-packages/onnxruntime/capi",
         "../../../thingdroid_rl/.venv/lib/python3.12/site-packages/onnxruntime/capi",

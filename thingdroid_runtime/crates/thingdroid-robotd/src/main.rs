@@ -39,10 +39,7 @@ enum BackendArg {
 struct Args {
     #[arg(long, value_enum, default_value = "sim")]
     backend: BackendArg,
-    #[arg(
-        long,
-        default_value = "thingdroid/thingdroid_runtime/config/default.toml"
-    )]
+    #[arg(long, default_value = "thingdroid_runtime/config/default.toml")]
     config: PathBuf,
     #[arg(short, long, env = ENV_ZENOH_SOCKET)]
     socket: Option<String>,

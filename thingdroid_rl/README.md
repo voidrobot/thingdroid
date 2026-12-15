@@ -2,15 +2,17 @@
 
 RL training and ONNX export package for 5-finger locomotion and fall recovery on the Allegro Hand V6 Force right hand (`20 DOF`), built on `mjlab` and `BAM`.
 
+Run all commands below from the `thingdroid/` repository root.
+
 ## Quickstart
 
-Requires a CUDA GPU, `uv`, and Python `>=3.12, <3.13`. Run from the workspace root.
+Requires a CUDA GPU, `uv`, and Python `>=3.12, <3.13`.
 
 ```bash
-uv sync --project thingdroid/thingdroid_rl
+uv sync --project thingdroid_rl
 
-uv run --project thingdroid/thingdroid_rl play Mjlab-Locomotion-Spider-ThingDroid \
-  --checkpoint-file thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_2599.pt \
+uv run --project thingdroid_rl play Mjlab-Locomotion-Spider-ThingDroid \
+  --checkpoint-file thingdroid_rl/checkpoints/locomotion_spider/model_2599.pt \
   --viewer native --num-envs 1
 ```
 
@@ -18,14 +20,14 @@ uv run --project thingdroid/thingdroid_rl play Mjlab-Locomotion-Spider-ThingDroi
 
 | Task ID | Type | Checkpoint |
 | :--- | :--- | :--- |
-| `Mjlab-Locomotion-Thing-ThingDroid` | Locomotion | `checkpoints/locomotion_thing/` |
-| `Mjlab-Locomotion-Spider-ThingDroid` | Locomotion | `checkpoints/locomotion_spider/` |
-| `Mjlab-Locomotion-HermitCrab-ThingDroid` | Locomotion | `checkpoints/locomotion_hermit_crab/` |
-| `Mjlab-Locomotion-Crab-ThingDroid` | Locomotion | `checkpoints/locomotion_crab/` |
-| `Mjlab-Recovery-Thing-ThingDroid` | Recovery | `checkpoints/recovery_thing/` |
-| `Mjlab-Recovery-Spider-ThingDroid` | Recovery | `checkpoints/recovery_spider/` |
-| `Mjlab-Recovery-HermitCrab-ThingDroid` | Recovery | `checkpoints/recovery_hermit_crab/` |
-| `Mjlab-Recovery-Crab-ThingDroid` | Recovery | `checkpoints/recovery_crab/` |
+| `Mjlab-Locomotion-Thing-ThingDroid` | Locomotion | `thingdroid_rl/checkpoints/locomotion_thing/` |
+| `Mjlab-Locomotion-Spider-ThingDroid` | Locomotion | `thingdroid_rl/checkpoints/locomotion_spider/` |
+| `Mjlab-Locomotion-HermitCrab-ThingDroid` | Locomotion | `thingdroid_rl/checkpoints/locomotion_hermit_crab/` |
+| `Mjlab-Locomotion-Crab-ThingDroid` | Locomotion | `thingdroid_rl/checkpoints/locomotion_crab/` |
+| `Mjlab-Recovery-Thing-ThingDroid` | Recovery | `thingdroid_rl/checkpoints/recovery_thing/` |
+| `Mjlab-Recovery-Spider-ThingDroid` | Recovery | `thingdroid_rl/checkpoints/recovery_spider/` |
+| `Mjlab-Recovery-HermitCrab-ThingDroid` | Recovery | `thingdroid_rl/checkpoints/recovery_hermit_crab/` |
+| `Mjlab-Recovery-Crab-ThingDroid` | Recovery | `thingdroid_rl/checkpoints/recovery_crab/` |
 
 Each checkpoint directory contains the PyTorch checkpoint (`.pt`), exported ONNX policy with embedded observation normalizer (`policy.onnx`), and training configs (`params/`).
 
@@ -33,11 +35,11 @@ Each checkpoint directory contains the PyTorch checkpoint (`.pt`), exported ONNX
 
 ```bash
 # Locomotion (2600-3200 iters)
-uv run --project thingdroid/thingdroid_rl train Mjlab-Locomotion-Spider-ThingDroid \
+uv run --project thingdroid_rl train Mjlab-Locomotion-Spider-ThingDroid \
   --env.scene.num-envs 2048 --agent.max-iterations 2600 --agent.save-interval 200
 
 # Recovery (1000-2000 iters)
-uv run --project thingdroid/thingdroid_rl train Mjlab-Recovery-Crab-ThingDroid \
+uv run --project thingdroid_rl train Mjlab-Recovery-Crab-ThingDroid \
   --env.scene.num-envs 2048 --agent.max-iterations 2000 --agent.save-interval 200
 ```
 
@@ -47,18 +49,18 @@ Set `THINGDROID_WARM_START=1` with `--agent.resume True` to inherit weights and 
 
 ```bash
 # Locomotion (9-direction benchmark)
-uv run --project thingdroid/thingdroid_rl python thingdroid/thingdroid_rl/scripts/eval_checkpoint.py \
+uv run --project thingdroid_rl python thingdroid_rl/scripts/eval_checkpoint.py \
   --task Mjlab-Locomotion-Spider-ThingDroid --target all \
-  --checkpoint thingdroid/thingdroid_rl/checkpoints/locomotion_spider/model_2599.pt
+  --checkpoint thingdroid_rl/checkpoints/locomotion_spider/model_2599.pt
 
 # Recovery (5-bucket benchmark)
-uv run --project thingdroid/thingdroid_rl python thingdroid/thingdroid_rl/scripts/eval_recovery.py \
+uv run --project thingdroid_rl python thingdroid_rl/scripts/eval_recovery.py \
   --task crab --seed 0 \
-  --checkpoint thingdroid/thingdroid_rl/checkpoints/recovery_crab/model_1998.pt
+  --checkpoint thingdroid_rl/checkpoints/recovery_crab/model_1998.pt
 
 # Lint and unit tests
-uv run --project thingdroid/thingdroid_rl ruff check thingdroid/thingdroid_rl
-uv run --project thingdroid/thingdroid_rl pytest thingdroid/thingdroid_rl/tests -v
+uv run --project thingdroid_rl ruff check thingdroid_rl
+uv run --project thingdroid_rl pytest thingdroid_rl/tests -v
 ```
 
 ## Specifications
