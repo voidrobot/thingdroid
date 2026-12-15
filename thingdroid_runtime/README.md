@@ -1,12 +1,30 @@
 # thingdroid_runtime
 
-Control runtime for the Allegro Hand. Runs the same control loop over simulation and physical hardware.
+Control runtime for the Allegro Hand. Abstracts input devices, orchestrates locomotion and recovery policies through a 50 Hz FSM, and targets both simulation and physical hardware through a shared HAL.
 
-Run all commands below from the `thingdroid/` repository root.
+```mermaid
+flowchart LR
+    subgraph Input["Input Abstraction"]
+        dev["Xbox / Keyboard"] --> teleop["thingdroid-teleop"]
+    end
+
+    subgraph Core["Control Core (Zenoh IPC)"]
+        teleop -->|"cmd_vel / mode"| fsm["thingdroid-robotd\n(50 Hz FSM)"]
+        policies["8 ONNX Policies\n(4 Locomotion + 4 Recovery)"] <--> fsm
+        falld["thingdroid-falld\n(Fall Watchdog)"] -->|"fall status"| fsm
+        fsm -->|"sensors"| falld
+    end
+
+    subgraph HAL["Hardware Abstraction"]
+        fsm <--> hal["RobotHal"]
+        hal <--> sim["SimHal\n(MuJoCo)"]
+        hal <--> real["RealHandHal\n(Allegro Hand V6)"]
+    end
+```
 
 ## Build
 
-Sync `thingdroid_rl` first (provides `libonnxruntime.so` for `thingdroid-robotd` and MuJoCo for simulation), or set `ORT_DYLIB_PATH`:
+Run all commands below from the `thingdroid/` repository root. Sync `thingdroid_rl` first (provides `libonnxruntime.so` for `thingdroid-robotd` and MuJoCo for simulation), or set `ORT_DYLIB_PATH`:
 
 ```bash
 uv sync --project thingdroid_rl
